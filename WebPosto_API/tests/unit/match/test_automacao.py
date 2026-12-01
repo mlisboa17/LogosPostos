@@ -59,7 +59,9 @@ def _coleta(con, fonte, site, webposto, dia=None):
 def test_aprova_sozinho_so_o_que_confere_e_so_com_o_posto_ligado(con, doze):
     _coleta(con, doze["premmia"], "500.00", "500.00")
     _coleta(con, doze["pagbank"], "900.00", "899.99")  # R$ 0,01 de diferença
-    assert automacao.aprovar_automatico(con, doze["pid"], ontem()) == 0  # desligado por padrão
+    assert banco.obter_posto(con, doze["pid"])["aprovar_auto"] == 1  # Fase 1: ligado por padrão
+    banco.definir_aprovar_auto(con, doze["pid"], False)
+    assert automacao.aprovar_automatico(con, doze["pid"], ontem()) == 0
     banco.definir_aprovar_auto(con, doze["pid"], True)
     assert automacao.aprovar_automatico(con, doze["pid"], ontem()) == 1
     assert set(banco.aprovacoes(con, doze["pid"], ontem(), ontem())) == {("premmia", ontem().isoformat())}
@@ -169,3 +171,52 @@ def test_tela_liga_automacao_e_baixa_planilha(fab, con, doze):
     assert r.status_code == 303 and banco.obter_posto(con, doze["pid"])["aprovar_auto"] == 1
     x = cli.get(f"/conferencia/planilha?posto_id={doze['pid']}&atalho=7d")
     assert x.status_code == 200 and load_workbook(io.BytesIO(x.content)).sheetnames[0] == "Resumo"
+
+
+
+# ---------------------------------------------------------------- Fase 1: re-conferência e correções
+
+def _div(tipo="falta_no_webposto", ref="Premmia NSU 1", valor="30.00", correcao="Lançar no caixa de CAIO (299245)."):
+    return {"tipo": tipo, "valor_esperado": Decimal(valor), "valor_encontrado": Decimal(0), "referencia": ref,
+            "acao": "incluir", "correcao_pt": correcao, "dados": [{"lado": "Premmia", "nsu": ref.split()[-1]}]}
+
+
+def test_ocorrencia_que_some_na_nova_conferencia_fica_como_corrigida(con, doze):
+    banco.gravar_divergencias(con, doze["pid"], ontem(), "premmia", [_div(ref="Premmia NSU 1"), _div(ref="Premmia NSU 2")])
+    banco.gravar_divergencias(con, doze["pid"], ontem(), "premmia", [_div(ref="Premmia NSU 2")])  # NSU 1 foi corrigido
+    rows = {r["referencia"]: r for r in con.execute("SELECT * FROM divergencia")}
+    assert rows["Premmia NSU 2"]["situacao"] == "aberta"
+    assert rows["Premmia NSU 1"]["situacao"] == "resolvida" and rows["Premmia NSU 1"]["resolvida_por"] is None
+    assert rows["Premmia NSU 1"]["resolucao_motivo"].startswith("Corrigido no webPosto")
+    banco.gravar_divergencias(con, doze["pid"], ontem(), "premmia", [_div(ref="Premmia NSU 2")])
+    assert con.execute("SELECT COUNT(*) FROM divergencia").fetchone()[0] == 2  # histórico não duplica
+    banco.gravar_divergencias(con, doze["pid"], ontem(), "premmia", [], conferido=False)  # coleta com erro
+    assert con.execute("SELECT COUNT(*) FROM divergencia").fetchone()[0] == 0
+
+
+def test_reconfere_os_dias_com_ocorrencia_aberta(con, doze, monkeypatch):
+    d1, d2 = ontem() - timedelta(days=3), ontem() - timedelta(days=20)
+    banco.gravar_divergencias(con, doze["pid"], d1, "premmia", [_div()])
+    banco.gravar_divergencias(con, doze["pid"], d2, "premmia", [_div()])  # fora dos 15 dias
+    chamadas = []
+
+    async def dias(c, pid, ds, **kw):
+        chamadas.append((pid, ds))
+        return []
+
+    monkeypatch.setattr(rotina, "executar_dias", dias)
+    assert asyncio.run(automacao.reconferir(con, ontem())) == {doze["pid"]: [d1]}
+
+
+def test_lista_de_correcoes_para_o_gerente(con, doze, monkeypatch):
+    banco.inserir_canal(con, "telegram", {"chat_ids": [1], "postos": [doze["pid"]]})
+    d1 = ontem() - timedelta(days=1)
+    banco.gravar_divergencias(con, doze["pid"], d1, "premmia", [_div(ref="Premmia NSU 6F3PFVP5")])
+    enviados = []
+    monkeypatch.setattr(envio, "_despachar", lambda canal, assunto, texto, anexo: enviados.append(texto))
+    hoje = ontem() + timedelta(days=1)
+    assert automacao.enviar_correcoes(con, hoje) == 1 and automacao.enviar_correcoes(con, hoje) == 0
+    texto = enviados[0]
+    assert texto.startswith("Logos Match — correções pendentes — Doze") and "1 incluir no webposto" in texto
+    assert f"{d1:%d/%m} PREMMIA NSU 6F3PFVP5: Lançar no caixa de CAIO (299245)." in texto
+    assert "fecha sozinho" in texto

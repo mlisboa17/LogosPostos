@@ -8,6 +8,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from apps.match import VERSAO, caminhos
+from zoneinfo import ZoneInfo
+
+_FUSO_LOCAL = ZoneInfo("America/Recife")
 
 _SCHEMA_V1 = """
 CREATE TABLE instalacao (
@@ -314,10 +317,15 @@ CREATE TABLE envio_periodico (
     tipo TEXT NOT NULL, chave TEXT NOT NULL, enviado_em TEXT NOT NULL, PRIMARY KEY (tipo, chave));
 """
 
+# v18: aprovação automática ligada em todos os postos (decisão do Diretor, Fase 1 da automação).
+_SCHEMA_V18 = """
+UPDATE posto SET aprovar_auto = 1;
+"""
+
 _MIGRACOES = [
     (1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4),
     (5, _SCHEMA_V5), (6, _SCHEMA_V6), (7, _SCHEMA_V7), (8, _SCHEMA_V8), (9, _SCHEMA_V9),
-    (10, _SCHEMA_V10), (11, _SCHEMA_V11), (12, _SCHEMA_V12), (13, _SCHEMA_V13), (14, _SCHEMA_V14), (15, _SCHEMA_V15), (16, _SCHEMA_V16), (17, _SCHEMA_V17),
+    (10, _SCHEMA_V10), (11, _SCHEMA_V11), (12, _SCHEMA_V12), (13, _SCHEMA_V13), (14, _SCHEMA_V14), (15, _SCHEMA_V15), (16, _SCHEMA_V16), (17, _SCHEMA_V17), (18, _SCHEMA_V18),
 ]
 
 
@@ -410,8 +418,8 @@ def _txt(v) -> str | None:
 
 def inserir_posto(con, nome, apelido, cnpj, empresa_codigo_webposto, *, ativo: bool = True) -> int:
     cur = con.execute(
-        "INSERT INTO posto(nome, apelido, cnpj, empresa_codigo_webposto, criado_em, ativo)"
-        " VALUES (?,?,?,?,?,?)", (nome, apelido, cnpj, empresa_codigo_webposto, _agora(), int(ativo)))
+        "INSERT INTO posto(nome, apelido, cnpj, empresa_codigo_webposto, criado_em, ativo, aprovar_auto)"
+        " VALUES (?,?,?,?,?,?,1)", (nome, apelido, cnpj, empresa_codigo_webposto, _agora(), int(ativo)))
     con.commit()
     return cur.lastrowid
 
@@ -483,14 +491,22 @@ def _chave_divergencia(tipo, referencia, esperado, encontrado) -> tuple:
     return (tipo, referencia or "", _txt(esperado) or "", _txt(encontrado) or "")
 
 
-def gravar_divergencias(con, posto_id, dia, fonte, itens: list[dict]) -> None:
-    """Regrava as divergências do dia. A mesma ocorrência que já foi resolvida continua resolvida."""
+MOTIVO_CORRIGIDO = "Corrigido no webPosto: não aparece mais na conferência de {quando}."
+
+
+def gravar_divergencias(con, posto_id, dia, fonte, itens: list[dict], *, conferido: bool = True) -> None:
+    """Regrava as divergências do dia. A mesma ocorrência que já foi resolvida continua resolvida.
+    `conferido` (a coleta comparou de novo): o que estava aberto e sumiu fica como corrigido no webPosto,
+    e o que já tinha sido tratado continua no histórico. Sem `conferido` (coleta com erro): apaga, como antes."""
+    antigas = con.execute("SELECT * FROM divergencia WHERE posto_id=? AND dia=? AND fonte=?",
+                          (posto_id, str(dia), fonte)).fetchall()
     tratadas = {_chave_divergencia(r["tipo"], r["referencia"], r["valor_esperado"], r["valor_encontrado"]): r
-                for r in con.execute("SELECT * FROM divergencia WHERE posto_id=? AND dia=? AND fonte=?"
-                                     " AND situacao != 'aberta'", (posto_id, str(dia), fonte))}
+                for r in antigas if r["situacao"] != "aberta"}
     con.execute("DELETE FROM divergencia WHERE posto_id=? AND dia=? AND fonte=?",
                 (posto_id, str(dia), fonte))
+    novas = set()
     for i in itens:
+        novas.add(_chave_divergencia(i["tipo"], i.get("referencia"), i.get("valor_esperado"), i.get("valor_encontrado")))
         con.execute(
             "INSERT INTO divergencia(posto_id, dia, caixa_codigo, responsavel, fonte, tipo,"
             " valor_esperado, valor_encontrado, nsu, explicacao_pt, correcao_pt,"
@@ -509,6 +525,18 @@ def gravar_divergencias(con, posto_id, dia, fonte, itens: list[dict]) -> None:
                         " WHERE id=last_insert_rowid()",
                         (antiga["situacao"], antiga["resolvida_por"], antiga["resolvida_em"],
                          antiga["resolucao_motivo"]))
+    if conferido:
+        agora_txt = datetime.now(timezone.utc).astimezone(_FUSO_LOCAL).strftime("%d/%m/%Y %H:%M")
+        for r in antigas:
+            if _chave_divergencia(r["tipo"], r["referencia"], r["valor_esperado"], r["valor_encontrado"]) in novas:
+                continue
+            linha = {k: r[k] for k in r.keys() if k != "id"}
+            if r["situacao"] == "aberta":  # sumiu na nova conferência: alguém corrigiu no webPosto
+                linha.update(situacao="resolvida", resolvida_por=None, resolvida_em=_agora(),
+                             resolucao_motivo=MOTIVO_CORRIGIDO.format(quando=agora_txt))
+            colunas = ", ".join(linha)
+            con.execute(f"INSERT INTO divergencia({colunas}) VALUES ({', '.join('?' * len(linha))})",  # noqa: S608
+                        tuple(linha.values()))
     con.commit()
 
 

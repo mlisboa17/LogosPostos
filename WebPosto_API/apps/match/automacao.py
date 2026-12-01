@@ -63,6 +63,85 @@ async def recuperar_buracos(con, ate: date) -> dict[int, list[date]]:
     return tentados
 
 
+# ---------------------------------------------------------------- re-conferência (fecha o que foi corrigido)
+
+DIAS_RECONFERIR = 15
+
+
+def dias_para_reconferir(con, posto_id: int, ate: date, dias: int = DIAS_RECONFERIR) -> list[date]:
+    """Dias recentes (antes de `ate`) com ocorrência ainda a tratar."""
+    return [date.fromisoformat(r[0]) for r in con.execute(
+        "SELECT DISTINCT dia FROM divergencia WHERE posto_id=? AND situacao='aberta' AND dia >= ? AND dia < ?"
+        " ORDER BY dia", (posto_id, str(ate - timedelta(days=dias)), str(ate)))]
+
+
+async def reconferir(con, ate: date) -> dict[int, list[date]]:
+    """Coleta e compara de novo os dias com ocorrência aberta: o que foi corrigido no webPosto fecha sozinho."""
+    from apps.match import rotina
+    feitos = {}
+    for p in banco.listar_postos(con):
+        dias = dias_para_reconferir(con, p["id"], ate)
+        if dias:
+            await rotina.executar_dias(con, p["id"], dias)
+            feitos[p["id"]] = dias
+    return feitos
+
+
+# ---------------------------------------------------------------- lista de correções para o gerente
+
+MAX_CORRECOES = 15
+
+
+def texto_correcoes(con, posto, hoje: date) -> str | None:
+    """Correções pendentes do posto (últimos 15 dias) para quem vai mexer no webPosto, ou None se não há."""
+    from apps.match import sugestoes
+    rows = con.execute("SELECT * FROM divergencia WHERE posto_id=? AND situacao='aberta' AND dia >= ? AND dia < ?"
+                       " ORDER BY dia, fonte, id",
+                       (posto["id"], str(hoje - timedelta(days=DIAS_RECONFERIR)), str(hoje))).fetchall()
+    if not rows:
+        return None
+    nome = posto["apelido"] or posto["nome"]
+    sistemas = dict(conferencia_dia.SISTEMAS)
+    contagem: dict[str, int] = {}
+    for r in rows:
+        acao = sugestoes.ACOES.get(r["acao"] or "analisar", r["acao"])
+        contagem[acao] = contagem.get(acao, 0) + 1
+    linhas = [f"Logos Match — correções pendentes — {nome}",
+              " · ".join(f"{n} {a.lower()}" for a, n in sorted(contagem.items(), key=lambda x: -x[1]))]
+    for r in rows[:MAX_CORRECOES]:
+        dados = json.loads(r["dados_json"]) if r["dados_json"] else []
+        ident = conferencia_dia._identificador(r, dados)
+        linhas.append(f"• {date.fromisoformat(r['dia']):%d/%m} {sistemas.get(r['fonte'], r['fonte'])} {ident}: "
+                      f"{r['correcao_pt'] or r['explicacao_pt'] or ''}")
+    if len(rows) > MAX_CORRECOES:
+        linhas.append(f"e mais {len(rows) - MAX_CORRECOES}: abra o Logos Match › Conferência")
+    linhas.append("Depois de corrigir no webPosto, o Logos Match confere de novo e fecha sozinho.")
+    return "\n".join(linhas)
+
+
+def enviar_correcoes(con, hoje: date) -> int:
+    """Todo dia de manhã: a lista de correções de cada posto pelos canais que atendem o posto."""
+    from apps.match.canais import envio
+    canais = [c for c in con.execute("SELECT * FROM canal WHERE ativo=1 ORDER BY id").fetchall() if c["tipo"] != "toast"]
+    enviados = 0
+    for p in banco.listar_postos(con):
+        chave = f"{hoje.isoformat()}:{p['id']}"
+        if _ja_enviado(con, "correcoes", chave):
+            continue
+        texto = texto_correcoes(con, p, hoje)
+        if texto:
+            for canal in canais:
+                if not envio._atende(canal, p["id"]):
+                    continue
+                try:
+                    envio._despachar(canal, texto.splitlines()[0], texto, None)
+                    enviados += 1
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Lista de correções pelo canal %s falhou (%s)", canal["id"], type(exc).__name__)
+        _marcar_enviado(con, "correcoes", chave)
+    return enviados
+
+
 # ---------------------------------------------------------------- 3. resumo semanal
 
 def _ja_enviado(con, tipo: str, chave: str) -> bool:

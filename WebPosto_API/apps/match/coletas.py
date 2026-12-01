@@ -184,7 +184,7 @@ async def _coletar_fonte(con, posto, fonte, unidade, dia, visivel, comparar) -> 
         situacao, mensagem = "erro", explicar.erro_pt(exc)
     con.rollback()
     banco.registrar_coleta(con, fonte["id"], dia, situacao, 0, Decimal(0), mensagem)
-    banco.gravar_divergencias(con, posto_id, dia, tipo, [])  # sem divergência antiga ao lado do erro
+    banco.gravar_divergencias(con, posto_id, dia, tipo, [], conferido=False)  # sem divergência antiga ao lado do erro
     return ResultadoFonte(posto_id, tipo, dia, situacao, 0, Decimal(0), mensagem, [])
 
 

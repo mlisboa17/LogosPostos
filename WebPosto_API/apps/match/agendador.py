@@ -48,13 +48,17 @@ def _rodar(con_factory, *, so_falhas: bool, limpar: bool, origem: str = "agendad
 
 
 def _buracos(con_factory) -> None:
-    """Depois da coleta: busca de novo, em silêncio, os dias recentes que ficaram sem coleta."""
+    """Depois da coleta: busca de novo, em silêncio, os dias recentes que ficaram sem coleta e confere de novo
+    os dias com ocorrência aberta (o que foi corrigido no webPosto fecha sozinho)."""
     from apps.match import automacao
     con = con_factory()
     try:
-        asyncio.run(automacao.recuperar_buracos(con, ontem()))
-    except Exception as exc:  # noqa: BLE001 - job nunca derruba o agendador
-        logger.warning("Recuperação de dias sem coleta falhou tipo=%s", type(exc).__name__)
+        for nome, funcao in (("Recuperação de dias sem coleta", automacao.recuperar_buracos),
+                             ("Re-conferência", automacao.reconferir)):
+            try:
+                asyncio.run(funcao(con, ontem()))
+            except Exception as exc:  # noqa: BLE001 - job nunca derruba o agendador
+                logger.warning("%s falhou tipo=%s", nome, type(exc).__name__)
     finally:
         con.close()
 
@@ -83,6 +87,7 @@ def _job_periodicos(con_factory) -> None:
     con = con_factory()
     try:
         d = hoje()
+        _periodico("Lista de correções", lambda: automacao.enviar_correcoes(con, d))
         if d.weekday() == 0:
             _periodico("Resumo semanal", lambda: automacao.enviar_semanal(con, d))
         if d.day <= 3:  # dia 1, ou logo depois se o computador estava desligado
