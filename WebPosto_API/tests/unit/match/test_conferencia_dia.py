@@ -135,3 +135,82 @@ def test_aviso_do_dia_no_formato_da_conferencia(con, doze):
     assert any(l.startswith("✅ PAGBANK: CONCILIADO") for l in linhas)
     assert "Divergências a tratar: 1" in linhas
     assert any("NSU 884512: Encontrado apenas no Site" in l and "LENILSON" in l for l in linhas)
+
+
+# ---------------------------------------------------------------- período e aprovação do Diretor
+
+def _entrar(cli, login="admin"):
+    tok = re.search(r'name="csrf" value="([^"]+)"', cli.get("/entrar").text).group(1)
+    cli.post("/entrar", data={"login": login, "senha": SENHA, "csrf": tok})
+    return re.search(r'name="csrf" value="([^"]+)"', cli.get("/conferencia").text)
+
+
+def test_periodo_dia_a_dia_nao_compensa_diferencas(con, doze):
+    d1, d2 = ontem() - timedelta(days=1), ontem()
+    _coleta(con, doze["premmia"], "100.00", "110.00", d1)  # webPosto +10
+    _coleta(con, doze["premmia"], "100.00", "90.00", d2)   # webPosto -10
+    c = conferencia_dia.montar_periodo(con, doze["pid"], d1, d2)
+    premmia = c.blocos[0]
+    assert premmia.diferenca == 0 and premmia.status == "DIVERGENTE" and premmia.divergentes == 2
+    assert "se anulam" in premmia.acao[0]
+
+
+def test_diretor_aprova_so_os_dias_que_conferem(cli, con, doze):
+    d1, d2 = ontem() - timedelta(days=1), ontem()
+    _coleta(con, doze["premmia"], "500.00", "500.00", d1)   # confere
+    _coleta(con, doze["premmia"], "500.00", "480.00", d2)   # não confere
+    banco.gravar_divergencias(con, doze["pid"], d1, "premmia", [
+        {"tipo": "mesma_venda", "valor_esperado": Decimal("200"), "valor_encontrado": Decimal("200"),
+         "referencia": "Premmia NSU 1", "correcao_pt": "Acertar o lançamento."}])
+    csrf = _entrar(cli).group(1)
+    url = f"/conferencia?posto_id={doze['pid']}&inicio={d1.isoformat()}&fim={d2.isoformat()}"
+    html = cli.get(url).text
+    assert "PERÍODO:" in html and "DIA A DIA" in html and "Aprovar Premmia (1 dia(s) que conferem)" in html
+    r = cli.post(f"/conferencia/aprovar?posto_id={doze['pid']}",
+                 data={"csrf": csrf, "fonte": "premmia", "inicio": d1.isoformat(), "fim": d2.isoformat()})
+    assert r.status_code == 303 and "aprovados=1" in r.headers["location"]
+    aprov = banco.aprovacoes(con, doze["pid"], d1, d2)
+    assert set(aprov) == {("premmia", d1.isoformat())}
+    assert con.execute("SELECT situacao, resolucao_motivo FROM divergencia").fetchone()[0] == "resolvida"
+    html = cli.get(url).text
+    assert "✓ aprovado" in html and "Aprovar Premmia" not in html  # o dia divergente não aparece para aprovar
+    assert "aprovar_conferencia" in " ".join(r[0] for r in con.execute("SELECT acao FROM log_acesso"))
+
+
+def test_aprovacao_deixa_de_valer_se_o_total_mudar(con, doze):
+    _coleta(con, doze["premmia"], "500.00", "500.00")
+    assert conferencia_dia.aprovar(con, doze["pid"], "premmia", [ontem()], None) == 1
+    assert conferencia_dia.montar(con, doze["pid"], ontem()).blocos[0].aprovacao is not None
+    _coleta(con, doze["premmia"], "520.00", "520.00")  # repescagem trouxe outro total
+    assert conferencia_dia.montar(con, doze["pid"], ontem()).blocos[0].aprovacao is None
+
+
+def test_so_o_diretor_aprova(cli, con, doze):
+    acesso.criar_usuario(con, "Gerente", "gerente", SENHA, Perfil.GERENTE, [doze["pid"]])
+    _coleta(con, doze["premmia"], "500.00", "500.00")
+    csrf = _entrar(cli, "gerente").group(1)
+    assert "Aprovar" not in cli.get(f"/conferencia?posto_id={doze['pid']}").text
+    r = cli.post(f"/conferencia/aprovar?posto_id={doze['pid']}",
+                 data={"csrf": csrf, "fonte": "premmia", "inicio": ontem().isoformat(), "fim": ontem().isoformat()})
+    assert r.status_code == 403
+
+
+def test_atalhos_de_periodo():
+    from datetime import date
+    from apps.match import periodo
+    ref = date(2026, 12, 1)
+    assert periodo.intervalo("ontem", ref) == (date(2026, 11, 30), date(2026, 11, 30))
+    assert periodo.intervalo("7d", ref) == (date(2026, 11, 25), ref)
+    assert periodo.intervalo("mes_passado", ref) == (date(2026, 11, 1), date(2026, 11, 30))
+    p = periodo.resolver("", "", "mes", ate=date(2026, 11, 30), referencia=ref)
+    assert (p.inicio, p.fim) == (date(2026, 11, 30), date(2026, 11, 30)) and "ainda não fechou" in p.aviso
+    p = periodo.resolver("2026-01-01", "2026-12-31", max_dias=90, referencia=ref)
+    assert (p.fim - p.inicio).days == 89 and "90 dias" in p.aviso
+
+
+def test_filtro_de_periodo_nas_outras_telas(cli, con, doze):
+    _entrar(cli)
+    for url, atalho in (("/historico", "Últimos 7 dias"), ("/usuarios/log", "Últimos 7 dias"),
+                        ("/pacotes", "Mês passado"), (f"/premmia/{doze['pid']}/conciliacao", "Últimos 7 dias")):
+        html = cli.get(url + "?atalho=7d").text
+        assert "Período:" in html and atalho in html and 'name="inicio"' in html, url

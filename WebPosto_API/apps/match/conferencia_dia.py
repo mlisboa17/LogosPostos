@@ -37,6 +37,12 @@ class Bloco:
     webposto: Decimal | None
     site: Decimal | None
     motivo_sem_dados: str = ""
+    tipo: str = ""               # tipo da fonte (premmia, pagbank_edi...)
+    aprovacao: object = None     # aprovação válida do Diretor (totais iguais aos atuais)
+
+    @property
+    def aprovavel(self) -> bool:
+        return self.status == CONCILIADO and self.aprovacao is None
 
     @property
     def diferenca(self) -> Decimal | None:
@@ -58,6 +64,7 @@ class Bloco:
 @dataclass
 class Linha:
     id: int
+    dia: date
     sistema: str
     identificador: str
     valor_webposto: Decimal
@@ -110,12 +117,17 @@ def _bloco(con, posto_id: int, tipo: str, nome: str, dia: date) -> Bloco | None:
     c = con.execute("SELECT situacao, total, total_webposto, erro_texto FROM coleta WHERE fonte_id=? AND dia=?",
                     (fonte["id"], str(dia))).fetchone()
     if c is None:
-        return Bloco(nome, None, None, "Dia ainda não coletado. Use Coletar outro dia ou período.")
+        return Bloco(nome, None, None, "Dia ainda não coletado. Use Coletar outro dia ou período.", tipo)
     if c["situacao"] not in ("ok", "sem_movimento"):
-        return Bloco(nome, None, None, c["erro_texto"] or "A coleta deste dia falhou.")
+        return Bloco(nome, None, None, c["erro_texto"] or "A coleta deste dia falhou.", tipo)
     if c["total_webposto"] is None:
-        return Bloco(nome, None, Decimal(c["total"] or 0), "Coletado sem comparação com o webPosto (falta a chave).")
-    return Bloco(nome, Decimal(c["total_webposto"]), Decimal(c["total"] or 0))
+        return Bloco(nome, None, Decimal(c["total"] or 0), "Coletado sem comparação com o webPosto (falta a chave).",
+                     tipo)
+    bloco = Bloco(nome, Decimal(c["total_webposto"]), Decimal(c["total"] or 0), tipo=tipo)
+    ap = banco.aprovacoes(con, posto_id, dia, dia).get((tipo, str(dia)))
+    if ap is not None and Decimal(ap["total_site"]) == bloco.site and Decimal(ap["total_webposto"]) == bloco.webposto:
+        bloco.aprovacao = ap  # vale só enquanto os totais forem os mesmos que o Diretor aprovou
+    return bloco
 
 
 def _identificador(r, dados: list[dict]) -> str:
@@ -139,7 +151,7 @@ def montar(con, posto_id: int, dia: date) -> Conferencia | None:
                          (posto_id, str(dia))):
         dados = json.loads(r["dados_json"]) if r["dados_json"] else []
         linhas.append(Linha(
-            id=r["id"], sistema=nome_por_tipo.get(r["fonte"], r["fonte"]), identificador=_identificador(r, dados),
+            id=r["id"], dia=dia, sistema=nome_por_tipo.get(r["fonte"], r["fonte"]), identificador=_identificador(r, dados),
             valor_webposto=Decimal(r["valor_encontrado"] or 0), valor_site=Decimal(r["valor_esperado"] or 0),
             resultado=RESULTADO.get(r["tipo"], "Dados divergentes"), acao=r["correcao_pt"] or "",
             situacao=r["situacao"]))
@@ -197,3 +209,140 @@ def detalhe(con, divergencia_id: int) -> Detalhe | None:
 
 def valor(v) -> str:
     return dinheiro(v) if v is not None else "—"
+
+
+# ---------------------------------------------------------------- aprovação do Diretor
+
+def aprovar(con, posto_id: int, tipo: str, dias: list[date], usuario_id: int | None) -> int:
+    """Aprova os dias em que o total do sistema confere (diferença zero). Fecha as ocorrências desses dias
+    como resolvidas. Dias divergentes ou sem dados são ignorados. Devolve quantos dias foram aprovados."""
+    aprovados = 0
+    for dia in dias:
+        conf = montar(con, posto_id, dia)
+        bloco = next((b for b in (conf.blocos if conf else []) if b.tipo == tipo), None)
+        if bloco is None or not bloco.aprovavel:
+            continue
+        banco.gravar_aprovacao(con, posto_id, tipo, dia, usuario_id, bloco.site, bloco.webposto)
+        motivo = f"Aprovado pelo Diretor: total do dia confere ({dinheiro(bloco.site)})."
+        for (did,) in con.execute("SELECT id FROM divergencia WHERE posto_id=? AND dia=? AND fonte=? AND situacao='aberta'",
+                                  (posto_id, str(dia), tipo)).fetchall():
+            banco.resolver_divergencia(con, did, "resolvida", usuario_id, motivo)
+        aprovados += 1
+    return aprovados
+
+
+# ---------------------------------------------------------------- período
+
+@dataclass
+class BlocoPeriodo:
+    sistema: str
+    tipo: str
+    dias: list[Bloco]
+
+    @property
+    def comparados(self) -> list[Bloco]:
+        return [b for b in self.dias if b.diferenca is not None]
+
+    @property
+    def webposto(self) -> Decimal | None:
+        return sum((b.webposto for b in self.comparados), Decimal(0)) if self.comparados else None
+
+    @property
+    def site(self) -> Decimal | None:
+        return sum((b.site for b in self.comparados), Decimal(0)) if self.comparados else None
+
+    @property
+    def diferenca(self) -> Decimal | None:
+        return None if self.webposto is None else self.webposto - self.site
+
+    @property
+    def divergentes(self) -> int:
+        return sum(1 for b in self.dias if b.status == DIVERGENTE)
+
+    @property
+    def sem_dados(self) -> int:
+        return sum(1 for b in self.dias if b.status == SEM_DADOS)
+
+    @property
+    def aprovados(self) -> int:
+        return sum(1 for b in self.dias if b.aprovacao is not None)
+
+    @property
+    def aprovaveis(self) -> int:
+        return sum(1 for b in self.dias if b.aprovavel)
+
+    @property
+    def status(self) -> str:
+        """Dia a dia: um dia com R$ 0,01 de diferença já deixa o período DIVERGENTE (não compensa com outro)."""
+        if self.divergentes:
+            return DIVERGENTE
+        if not self.comparados or self.sem_dados:
+            return SEM_DADOS
+        return CONCILIADO
+
+    @property
+    def acao(self):
+        if self.status != DIVERGENTE:
+            return None
+        if self.diferenca == 0:
+            return ("Há dias com diferença para os dois lados que se anulam no período. Veja o quadro dia a dia.", ())
+        return ACAO_WEBPOSTO_MAIOR if self.diferenca > 0 else ACAO_SITE_MAIOR
+
+    @property
+    def motivo_sem_dados(self) -> str:
+        return f"{self.sem_dados} dia(s) sem coleta ou sem comparação." if self.sem_dados else ""
+
+
+@dataclass
+class ConferenciaPeriodo:
+    posto: object
+    inicio: date
+    fim: date
+    dias: list[Conferencia]
+
+    @property
+    def blocos(self) -> list[BlocoPeriodo]:
+        tipos = []
+        for c in self.dias:
+            for b in c.blocos:
+                if (b.tipo, b.sistema) not in tipos:
+                    tipos.append((b.tipo, b.sistema))
+        return [BlocoPeriodo(nome, tipo, [b for c in self.dias for b in c.blocos if b.tipo == tipo])
+                for tipo, nome in tipos]
+
+    @property
+    def linhas(self) -> list[Linha]:
+        return [l for c in self.dias for l in c.linhas]
+
+    @property
+    def comparados(self) -> list[BlocoPeriodo]:
+        return [b for b in self.blocos if b.diferenca is not None]
+
+    @property
+    def total_webposto(self) -> Decimal:
+        return sum((b.webposto for b in self.comparados), Decimal(0))
+
+    @property
+    def total_sites(self) -> Decimal:
+        return sum((b.site for b in self.comparados), Decimal(0))
+
+    @property
+    def divergencia(self) -> Decimal:
+        return self.total_webposto - self.total_sites
+
+    @property
+    def status(self) -> str:
+        blocos = self.blocos
+        if any(b.status == DIVERGENTE for b in blocos):
+            return DIVERGENTE
+        if not self.comparados or any(b.status == SEM_DADOS for b in blocos):
+            return SEM_DADOS
+        return CONCILIADO
+
+
+def montar_periodo(con, posto_id: int, inicio: date, fim: date) -> ConferenciaPeriodo | None:
+    posto = banco.obter_posto(con, posto_id)
+    if posto is None:
+        return None
+    dias = [montar(con, posto_id, date.fromordinal(n)) for n in range(inicio.toordinal(), fim.toordinal() + 1)]
+    return ConferenciaPeriodo(posto, inicio, fim, [d for d in dias if d is not None])

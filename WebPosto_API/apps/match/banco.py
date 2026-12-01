@@ -297,10 +297,19 @@ _SCHEMA_V15 = """
 ALTER TABLE divergencia ADD COLUMN dados_json TEXT;
 """
 
+# v16: aprovação do Diretor por posto, sistema e dia (só quando o total do dia confere).
+_SCHEMA_V16 = """
+CREATE TABLE conferencia_aprovacao (
+    posto_id INTEGER NOT NULL REFERENCES posto(id), fonte TEXT NOT NULL, dia TEXT NOT NULL,
+    aprovado_por INTEGER REFERENCES usuario(id), aprovado_em TEXT NOT NULL,
+    total_site TEXT NOT NULL, total_webposto TEXT NOT NULL,
+    PRIMARY KEY (posto_id, fonte, dia));
+"""
+
 _MIGRACOES = [
     (1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4),
     (5, _SCHEMA_V5), (6, _SCHEMA_V6), (7, _SCHEMA_V7), (8, _SCHEMA_V8), (9, _SCHEMA_V9),
-    (10, _SCHEMA_V10), (11, _SCHEMA_V11), (12, _SCHEMA_V12), (13, _SCHEMA_V13), (14, _SCHEMA_V14), (15, _SCHEMA_V15),
+    (10, _SCHEMA_V10), (11, _SCHEMA_V11), (12, _SCHEMA_V12), (13, _SCHEMA_V13), (14, _SCHEMA_V14), (15, _SCHEMA_V15), (16, _SCHEMA_V16),
 ]
 
 
@@ -512,6 +521,22 @@ def resolver_divergencia(con, divergencia_id: int, situacao: str, usuario_id: in
     con.commit()
 
 
+def gravar_aprovacao(con, posto_id: int, fonte: str, dia, usuario_id: int | None, total_site, total_webposto) -> None:
+    con.execute("INSERT INTO conferencia_aprovacao(posto_id, fonte, dia, aprovado_por, aprovado_em, total_site,"
+                " total_webposto) VALUES (?,?,?,?,?,?,?) ON CONFLICT(posto_id, fonte, dia) DO UPDATE SET"
+                " aprovado_por=excluded.aprovado_por, aprovado_em=excluded.aprovado_em,"
+                " total_site=excluded.total_site, total_webposto=excluded.total_webposto",
+                (posto_id, fonte, str(dia), usuario_id, _agora(), _txt(total_site), _txt(total_webposto)))
+    con.commit()
+
+
+def aprovacoes(con, posto_id: int, inicio, fim) -> dict:
+    """(fonte, dia ISO) -> aprovação com o nome de quem aprovou."""
+    return {(r["fonte"], r["dia"]): r for r in con.execute(
+        "SELECT a.*, u.nome AS aprovado_por_nome FROM conferencia_aprovacao a LEFT JOIN usuario u"
+        " ON u.id = a.aprovado_por WHERE a.posto_id=? AND a.dia BETWEEN ? AND ?", (posto_id, str(inicio), str(fim)))}
+
+
 def obter_divergencia(con, divergencia_id: int):
     return con.execute("SELECT * FROM divergencia WHERE id=?", (divergencia_id,)).fetchone()
 
@@ -667,6 +692,11 @@ def itens_execucao(con, execucao_id: int) -> list[sqlite3.Row]:
 
 def ultimas_execucoes(con, limite: int = 30) -> list[sqlite3.Row]:
     return con.execute("SELECT * FROM execucao ORDER BY id DESC LIMIT ?", (limite,)).fetchall()
+
+
+def execucoes_periodo(con, inicio, fim, limite: int = 500) -> list[sqlite3.Row]:
+    return con.execute("SELECT * FROM execucao WHERE dia BETWEEN ? AND ? ORDER BY id DESC LIMIT ?",
+                       (str(inicio), str(fim), limite)).fetchall()
 
 
 def envios_da_execucao(con, execucao_id: int) -> list[sqlite3.Row]:

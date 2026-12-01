@@ -114,7 +114,9 @@ async def notas(ctx: Ctx = Depends(_ctx), empresa_id: str = "", inicio: str = ""
 
     # período: atalhos + meses que têm notas (com quantidade)
     por_mes = repo.contar_por(ctx.con, filtro, "mes")
-    atalhos = [("Este mês", hoje_.replace(day=1), hoje_), ("Mês passado", fim_mes_passado.replace(day=1), fim_mes_passado),
+    atalhos = [("Hoje", hoje_, hoje_), ("Ontem", hoje_ - timedelta(days=1), hoje_ - timedelta(days=1)),
+               ("Últimos 7 dias", hoje_ - timedelta(days=6), hoje_),
+               ("Este mês", hoje_.replace(day=1), hoje_), ("Mês passado", fim_mes_passado.replace(day=1), fim_mes_passado),
                ("Últimos 30 dias", hoje_ - timedelta(days=30), hoje_)]
     chips_periodo = [(n, link(**periodo(a, b)), (a, b) == (ini, fi)) for n, a, b in atalhos]
     ja = {hoje_.strftime("%Y-%m"), fim_mes_passado.strftime("%Y-%m")}
@@ -391,9 +393,25 @@ async def salvar_escritorio(ctx: Ctx = Depends(_ctx_post)):
 # ---------------------------------------------------------------- pacotes
 
 def _pagina_pacotes(ctx: Ctx, status: int = 200, **dados):
+    from apps.match import periodo
+    q = ctx.request.query_params
+    per = periodo.resolver(q.get("inicio", ""), q.get("fim", ""), q.get("atalho", ""), padrao="mes_passado",
+                           max_dias=None)
+    if not (q.get("inicio") or q.get("fim") or q.get("atalho")):  # sem filtro: últimos 12 meses
+        per = periodo.Periodo((hoje().replace(day=1) - timedelta(days=330)).replace(day=1), hoje(), "")
+
+    def link(**troca) -> str:
+        base = {"atalho": per.atalho, "inicio": per.inicio.isoformat(), "fim": per.fim.isoformat()}
+        base.update(troca)
+        return "/pacotes?" + urlencode({k: v for k, v in base.items() if v not in ("", None)})
+
+    de, ate = per.inicio.strftime("%Y-%m"), per.fim.strftime("%Y-%m")  # pacote é por competência (mês)
     lista = [{"p": p, "situacao": _SITUACAO_PACOTE.get(p["situacao"], p["situacao"]),
               "partes": len(json.loads(p["arquivos_json"] or "[]"))}
-             for p in repo.pacotes(ctx.con, _empresas(ctx))]
+             for p in repo.pacotes(ctx.con, _empresas(ctx)) if de <= p["competencia"] <= ate]
+    dados.setdefault("periodo", per)
+    dados.setdefault("chips_periodo", periodo.chips(per, link, tuple(a for a in periodo.ATALHOS
+                                                                     if a[0] in ("mes", "mes_passado"))))
     return _pagina(ctx, "fiscal_pacotes.html", status, pacotes=lista,
                    pode_aprovar=ctx.pode(Acao.APROVAR_PACOTE), **dados)
 

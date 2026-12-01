@@ -1,7 +1,9 @@
 {% extends "base.html" %}
+{% from "_periodo.html" import filtro %}
 {% block titulo %}Pacotes{% endblock %}
 {% block conteudo %}
 <h1>Pacotes da contabilidade</h1>
+{{ filtro(periodo, chips_periodo, "/pacotes") }}
 <table>
   <thead><tr><th>Competência</th><th>Empresa</th><th>Situação</th><th>Motivo</th><th>Enviado em</th><th>Arquivos</th><th></th></tr></thead>
   <tbody>

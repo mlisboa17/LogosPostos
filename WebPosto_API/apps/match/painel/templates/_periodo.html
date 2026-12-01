@@ -1,0 +1,16 @@
+{# Filtro de período padrão. Uso: {% from "_periodo.html" import filtro %}{{ filtro(periodo, chips_periodo, acao, ocultos) }} #}
+{% macro filtro(periodo, chips_periodo, acao, ocultos={}, maximo=None) %}
+<div class="grupo-filtro filtro-periodo">
+  <span class="rotulo-filtro">Período: {{ periodo.rotulo }}</span>
+  <nav class="chips" aria-label="Período">
+    {% for nome, href, atual in chips_periodo %}<a class="chip" href="{{ href }}"{% if atual %} aria-current="true"{% endif %}>{{ nome }}</a>{% endfor %}
+  </nav>
+  <form method="get" action="{{ acao }}" class="periodo-livre">
+    {% for k, v in ocultos.items() %}{% if v not in ("", None) %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endif %}{% endfor %}
+    <label>De <input type="date" name="inicio" value="{{ periodo.inicio.isoformat() }}"{% if maximo %} max="{{ maximo.isoformat() }}"{% endif %}></label>
+    <label>Até <input type="date" name="fim" value="{{ periodo.fim.isoformat() }}"{% if maximo %} max="{{ maximo.isoformat() }}"{% endif %}></label>
+    <button type="submit" class="secundario">Aplicar</button>
+  </form>
+  {% if periodo.aviso %}<p class="aviso alerta" role="status">{{ periodo.aviso }}</p>{% endif %}
+</div>
+{% endmacro %}

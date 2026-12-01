@@ -44,6 +44,7 @@ class Acao(str, Enum):
     VER_FISCAL = "ver_fiscal"          # notas fiscais e pacotes das empresas dos seus postos
     APROVAR_PACOTE = "aprovar_pacote"  # enviar pacote retido / reenviar
     GERIR_FISCAL = "gerir_fiscal"      # empresas e escritórios (só administrador)
+    APROVAR_CONFERENCIA = "aprovar_conferencia"  # Diretor aprova o dia quando o total confere (só administrador)
 
 
 # Acoes que os demais perfis podem fazer, apenas nos seus postos. O resto e so do admin.

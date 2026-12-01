@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+from urllib.parse import urlencode
 import logging
 import os
 import re
@@ -30,7 +31,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
 from apps.match import (acesso, agendador, banco, caminhos, coletas, conferencia_dia, credenciais, explicar,
-                        inicio,
+                        inicio, periodo,
                         pagbank_tela, premmia_tela, recuperar_senha, registro_rede, relatorio_premmia, relatorio_xlsx, rotina,
                         sugestoes, unidades)
 from apps.match.acesso import Acao, Perfil
@@ -626,43 +627,36 @@ async def premmia_ligar(posto_id: int, ctx: Ctx = Depends(_ctx_post)):
     return _ir("/premmia")
 
 
-def _periodo_conciliacao(inicio: str, fim: str) -> tuple[date, date, str | None]:
-    padrao_fim = ontem()
-    try:
-        fi = date.fromisoformat(fim) if fim else padrao_fim
-        ini = date.fromisoformat(inicio) if inicio else fi.replace(day=1)
-    except ValueError:
-        ini, fi = padrao_fim.replace(day=1), padrao_fim
-    if fi < ini:
-        ini, fi = fi, ini
-    aviso = None
-    if (fi - ini).days >= relatorio_premmia.MAX_DIAS:
-        fi = ini + timedelta(days=relatorio_premmia.MAX_DIAS - 1)
-        aviso = f"O período vai até {relatorio_premmia.MAX_DIAS} dias. Mostrando de {ini:%d/%m/%Y} a {fi:%d/%m/%Y}."
-    return ini, fi, aviso
+def _periodo_conciliacao(inicio: str, fim: str, atalho: str = ""):
+    return periodo.resolver(inicio, fim, atalho, padrao="mes", max_dias=relatorio_premmia.MAX_DIAS, ate=ontem())
 
 
 _ROTA_FONTE = {"premmia": "/premmia", "pagbank_edi": "/pagbank"}
 
 
-def _relatorio(ctx: Ctx, posto_id: int, inicio: str, fim: str, fonte: str):
+def _relatorio(ctx: Ctx, posto_id: int, inicio: str, fim: str, fonte: str, atalho: str = ""):
     ctx.exigir(Acao.VER, posto_id)
     if posto_id not in ctx.postos():
         raise Recusado(403, SEM_ACESSO)
-    ini, fi, aviso = _periodo_conciliacao(inicio, fim)
+    per = _periodo_conciliacao(inicio, fim, atalho)
+    ini, fi, aviso = per.inicio, per.fim, per.aviso
     rel = relatorio_premmia.montar(ctx.con, posto_id, ini, fi, fonte)
     if rel is None:
         raise Recusado(404, f"Este posto não usa o {relatorio_premmia.FONTES[fonte]}.")
-    return rel, aviso
+    return rel, per
 
 
-def _tela_conciliacao(ctx: Ctx, posto_id: int, inicio: str, fim: str, acao: str, fonte: str, ver: str = ""):
-    rel, aviso = _relatorio(ctx, posto_id, inicio, fim, fonte)
+def _tela_conciliacao(ctx: Ctx, posto_id: int, inicio: str, fim: str, acao: str, fonte: str, ver: str = "",
+                      atalho: str = ""):
+    rel, per = _relatorio(ctx, posto_id, inicio, fim, fonte, atalho)
+    rota = _ROTA_FONTE[fonte]
+
+    def link(**troca) -> str:
+        base = {"atalho": per.atalho, "inicio": per.inicio.isoformat(), "fim": per.fim.isoformat(), "ver": ver,
+                "acao": acao}
+        base.update(troca)
+        return f"{rota}/{posto_id}/conciliacao?" + urlencode({k: v for k, v in base.items() if v not in ("", None)})
     ver = ver if ver in ("todas", "resolvidas") else "abertas"
-    hoje_ = ontem()
-    mes_passado = hoje_.replace(day=1) - timedelta(days=1)
-    atalhos = [("Ontem", hoje_, hoje_), ("Últimos 7 dias", hoje_ - timedelta(days=6), hoje_),
-               ("Este mês", hoje_.replace(day=1), hoje_), ("Mês passado", mes_passado.replace(day=1), mes_passado)]
     lista = [(d, o) for d, o in rel.ocorrencias if (not acao or o.acao == acao) and (
         ver == "todas" or (ver == "abertas") == (o.situacao == "aberta"))]
     contagem = {"abertas": sum(1 for _, o in rel.ocorrencias if o.situacao == "aberta"),
@@ -670,8 +664,8 @@ def _tela_conciliacao(ctx: Ctx, posto_id: int, inicio: str, fim: str, acao: str,
                 "todas": len(rel.ocorrencias)}
     janela, relogio = banco.tolerancias(ctx.con)
     return _pagina(ctx, "premmia_conciliacao.html", rel=rel, ocorrencias=lista, acao=acao, acoes=sugestoes.ACOES,
-                   atalhos=[(n, a.isoformat(), b.isoformat(), (a, b) == (rel.inicio, rel.fim)) for n, a, b in atalhos],
-                   aviso=aviso, janela=janela, relogio=relogio, pode_configurar=ctx.pode(Acao.CONFIGURAR),
+                   periodo=per, ontem=ontem(),
+                   chips_periodo=periodo.chips(per, link, tuple(a for a in periodo.ATALHOS if a[0] != "hoje")), janela=janela, relogio=relogio, pode_configurar=ctx.pode(Acao.CONFIGURAR),
                    max_dias=relatorio_premmia.MAX_DIAS, rota=_ROTA_FONTE[fonte], ver=ver, contagem=contagem,
                    reincidencia=relatorio_premmia.reincidencia(rel.ocorrencias),
                    pode_resolver=ctx.pode(Acao.COLETAR, posto_id))
@@ -688,8 +682,8 @@ def _planilha_conciliacao(ctx: Ctx, posto_id: int, inicio: str, fim: str, fonte:
 
 @router.get("/premmia/{posto_id}/conciliacao")
 async def premmia_conciliacao(posto_id: int, inicio: str = "", fim: str = "", acao: str = "", ver: str = "",
-                              ctx: Ctx = Depends(_ctx)):
-    return _tela_conciliacao(ctx, posto_id, inicio, fim, acao, "premmia", ver)
+                              atalho: str = "", ctx: Ctx = Depends(_ctx)):
+    return _tela_conciliacao(ctx, posto_id, inicio, fim, acao, "premmia", ver, atalho)
 
 
 @router.get("/premmia/{posto_id}/conciliacao.xlsx")
@@ -699,8 +693,8 @@ async def premmia_conciliacao_xlsx(posto_id: int, inicio: str = "", fim: str = "
 
 @router.get("/pagbank/{posto_id}/conciliacao")
 async def pagbank_conciliacao(posto_id: int, inicio: str = "", fim: str = "", acao: str = "", ver: str = "",
-                              ctx: Ctx = Depends(_ctx)):
-    return _tela_conciliacao(ctx, posto_id, inicio, fim, acao, "pagbank_edi", ver)
+                              atalho: str = "", ctx: Ctx = Depends(_ctx)):
+    return _tela_conciliacao(ctx, posto_id, inicio, fim, acao, "pagbank_edi", ver, atalho)
 
 
 @router.post("/ocorrencia/{divergencia_id}/resolver")
@@ -834,22 +828,53 @@ async def pagbank_periodo(posto_id: int, ctx: Ctx = Depends(_ctx_post)):
 
 
 @router.get("/conferencia")
-async def conferencia(ctx: Ctx = Depends(_ctx), posto_id: int = 0, dia: str = ""):
-    """Painel de auditoria do dia: totais webPosto x sites e status; a lista só das divergências."""
+async def conferencia(ctx: Ctx = Depends(_ctx), posto_id: int = 0, dia: str = "", inicio: str = "", fim: str = "",
+                      atalho: str = ""):
+    """Painel de auditoria: totais webPosto x sites e status por período; só as divergências; aprovação do Diretor."""
     ctx.exigir(Acao.VER)
     visiveis = [banco.obter_posto(ctx.con, p) for p in ctx.postos()]
     visiveis = [p for p in visiveis if p is not None and p["ativo"]]
+    if dia and not (inicio or fim or atalho):
+        inicio = fim = dia  # link antigo de um dia só
+    per = periodo.resolver(inicio, fim, atalho, padrao="ontem", max_dias=93, ate=ontem())
     if not visiveis:
-        return _pagina(ctx, "conferencia.html", conf=None, postos=[], dia=ontem())
+        return _pagina(ctx, "conferencia.html", conf=None, postos=[], periodo=per, chips_periodo=[])
     posto = next((p for p in visiveis if p["id"] == posto_id), visiveis[0])
+    conf = conferencia_dia.montar_periodo(ctx.con, posto["id"], per.inicio, per.fim)
+
+    def link(**troca) -> str:
+        base = {"posto_id": posto["id"], "atalho": per.atalho, "inicio": per.inicio.isoformat(),
+                "fim": per.fim.isoformat()}
+        base.update(troca)
+        return "/conferencia?" + urlencode({k: v for k, v in base.items() if v not in ("", None)})
+
+    atalhos = tuple(a for a in periodo.ATALHOS if a[0] != "hoje")  # o dia de hoje ainda não fechou
+    um_dia = per.um_dia
+    return _pagina(ctx, "conferencia.html", conf=conf, postos=visiveis, periodo=per, ontem=ontem(),
+                   chips_periodo=periodo.chips(per, link, atalhos), link_dia=lambda d: link(
+                       atalho="", inicio=d.isoformat(), fim=d.isoformat()),
+                   anterior=per.inicio - timedelta(days=1) if um_dia else None,
+                   seguinte=(per.inicio + timedelta(days=1)) if um_dia and per.inicio < ontem() else None,
+                   pode_aprovar=ctx.pode(Acao.APROVAR_CONFERENCIA, posto["id"]))
+
+
+@router.post("/conferencia/aprovar")
+async def conferencia_aprovar(posto_id: int, ctx: Ctx = Depends(_ctx_post)):
+    """Diretor aprova os dias do período em que o total confere (Premmia, PagBank, Cielo, Rede...)."""
+    ctx.exigir(Acao.APROVAR_CONFERENCIA, posto_id)
+    _posto_ou_404(ctx, posto_id)
     try:
-        d = date.fromisoformat(dia) if dia else ontem()
+        ini, fi = date.fromisoformat(_txt(ctx.form, "inicio")), date.fromisoformat(_txt(ctx.form, "fim"))
     except ValueError:
-        d = ontem()
-    d = min(d, ontem())
-    conf = conferencia_dia.montar(ctx.con, posto["id"], d)
-    return _pagina(ctx, "conferencia.html", conf=conf, postos=visiveis, dia=d, ontem=ontem(),
-                   anterior=d - timedelta(days=1), seguinte=min(d + timedelta(days=1), ontem()))
+        raise Recusado(400, "Período inválido.")
+    if fi < ini or (fi - ini).days >= 93:
+        raise Recusado(400, "Período inválido.")
+    tipos = [t for t in (_txt(ctx.form, "fonte") or "").split(",") if t]
+    dias = [date.fromordinal(n) for n in range(ini.toordinal(), min(fi, ontem()).toordinal() + 1)]
+    total = sum(conferencia_dia.aprovar(ctx.con, posto_id, t, dias, ctx.uid) for t in tipos)
+    acesso.registrar(ctx.con, ctx.uid, "aprovar_conferencia",
+                     f"posto={posto_id} fontes={','.join(tipos)} periodo={ini}..{fi} dias_aprovados={total}")
+    return _ir(f"/conferencia?posto_id={posto_id}&inicio={ini.isoformat()}&fim={fi.isoformat()}&aprovados={total}")
 
 
 @router.get("/conferencia/ocorrencia/{divergencia_id}")
@@ -1562,13 +1587,25 @@ async def coleta(ja: int = 0, iniciada: int = 0, ctx: Ctx = Depends(_ctx)):
                    mensagem="Coleta iniciada." if iniciada and not ja and (rodando or ativa) else None)
 
 
+def _filtro_simples(rota: str, inicio: str, fim: str, atalho: str, padrao: str = "7d"):
+    per = periodo.resolver(inicio, fim, atalho, padrao=padrao, max_dias=366)
+
+    def link(**troca) -> str:
+        base = {"atalho": per.atalho, "inicio": per.inicio.isoformat(), "fim": per.fim.isoformat()}
+        base.update(troca)
+        return f"{rota}?" + urlencode({k: v for k, v in base.items() if v not in ("", None)})
+
+    return per, periodo.chips(per, link)
+
+
 @router.get("/historico")
-async def historico(ctx: Ctx = Depends(_ctx)):
+async def historico(ctx: Ctx = Depends(_ctx), inicio: str = "", fim: str = "", atalho: str = ""):
     visiveis = set(ctx.postos())
     configurar = ctx.pode(Acao.CONFIGURAR)
     rodando = rotina.em_andamento()
+    per, chips_per = _filtro_simples("/historico", inicio, fim, atalho)
     execucoes = []
-    for ex in banco.ultimas_execucoes(ctx.con):
+    for ex in banco.execucoes_periodo(ctx.con, per.inicio, per.fim):
         dados = _execucao_tela(ctx.con, ex, visiveis, rodando)
         if not dados["itens"] and not configurar:
             continue  # gerente/conferente: só execuções que tocaram os seus postos
@@ -1580,7 +1617,7 @@ async def historico(ctx: Ctx = Depends(_ctx)):
         dados["envios"] = banco.envios_da_execucao(ctx.con, ex["id"]) if configurar else None
         execucoes.append(dados)
     envios = banco.ultimos_envios(ctx.con) if configurar else None
-    return _pagina(ctx, "historico.html", execucoes=execucoes,
+    return _pagina(ctx, "historico.html", execucoes=execucoes, periodo=per, chips_periodo=chips_per,
                    coletas=banco.ultimas_coletas(ctx.con, ctx.postos()), envios=envios)
 
 
@@ -1958,9 +1995,12 @@ async def usuarios_gravar(ctx: Ctx = Depends(_ctx_post)):
 
 
 @router.get("/usuarios/log")
-async def usuarios_log(ctx: Ctx = Depends(_ctx)):
+async def usuarios_log(ctx: Ctx = Depends(_ctx), inicio: str = "", fim: str = "", atalho: str = ""):
     ctx.exigir(Acao.GERIR_USUARIOS)
+    per, chips_per = _filtro_simples("/usuarios/log", inicio, fim, atalho)
+    # momento é guardado em UTC: amplia 3 h para não perder a noite do último dia (fuso de Recife)
     linhas = ctx.con.execute(
         "SELECT l.*, u.nome, u.login FROM log_acesso l LEFT JOIN usuario u ON u.id = l.usuario_id"
-        " ORDER BY l.id DESC LIMIT 300").fetchall()
-    return _pagina(ctx, "log.html", linhas=linhas)
+        " WHERE l.momento >= ? AND l.momento < ? ORDER BY l.id DESC LIMIT 2000",
+        (f"{per.inicio.isoformat()}T03:00", f"{(per.fim + timedelta(days=1)).isoformat()}T03:00")).fetchall()
+    return _pagina(ctx, "log.html", linhas=linhas, periodo=per, chips_periodo=chips_per)

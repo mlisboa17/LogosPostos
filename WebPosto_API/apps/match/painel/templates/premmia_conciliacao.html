@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_periodo.html" import filtro %}
 {% block titulo %}Conciliação {{ rel.nome_fonte }}{% endblock %}
 {% block conteudo %}
 {% set c = rel.consolidado %}
@@ -7,17 +8,8 @@
 <h1>Conciliação {{ rel.nome_fonte }} × webPosto · {{ nome }}</h1>
 <p class="sub">De {{ rel.inicio.strftime("%d/%m/%Y") }} a {{ rel.fim.strftime("%d/%m/%Y") }}. O Logos Match só sugere: nada é alterado no webPosto.</p>
 
-<nav class="chips" aria-label="Período">
-  {% for n, a, b, atual in atalhos %}<a class="chip" href="?inicio={{ a }}&amp;fim={{ b }}"{% if atual %} aria-current="true"{% endif %}>{{ n }}</a>{% endfor %}
-</nav>
-<form method="get" class="periodo-livre">
-  <label>De <input type="date" name="inicio" value="{{ rel.inicio.isoformat() }}"></label>
-  <label>Até <input type="date" name="fim" value="{{ rel.fim.isoformat() }}"></label>
-  <button type="submit" class="secundario">Aplicar</button>
-  <small>até {{ max_dias }} dias</small>
-  <a class="botao secundario" href="{{ rota }}/{{ rel.posto.id }}/conciliacao.xlsx?inicio={{ rel.inicio.isoformat() }}&amp;fim={{ rel.fim.isoformat() }}">Baixar planilha</a>
-</form>
-{% if aviso %}<p class="aviso alerta" role="status">{{ aviso }}</p>{% endif %}
+{{ filtro(periodo, chips_periodo, rota ~ "/" ~ rel.posto.id ~ "/conciliacao", {"ver": ver, "acao": acao}, ontem) }}
+<p><a class="botao secundario" href="{{ rota }}/{{ rel.posto.id }}/conciliacao.xlsx?inicio={{ rel.inicio.isoformat() }}&amp;fim={{ rel.fim.isoformat() }}">Baixar planilha</a></p>
 
 <div class="cartoes-resumo">
   <div class="cartao"><span class="rotulo-filtro">{{ rel.nome_fonte }}</span><b>{{ c.total_premmia|dinheiro }}</b></div>

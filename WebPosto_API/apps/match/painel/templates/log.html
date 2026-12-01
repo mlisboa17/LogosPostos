@@ -1,7 +1,9 @@
 {% extends "base.html" %}
+{% from "_periodo.html" import filtro %}
 {% block titulo %}Log de acesso{% endblock %}
 {% block conteudo %}
 <h1>Log de acesso</h1>
+{{ filtro(periodo, chips_periodo, "/usuarios/log") }}
 <p><a href="/usuarios">Voltar para Usuários</a></p>
 <table>
   <thead><tr><th>Quando</th><th>Usuário</th><th>Ação</th><th>Detalhe</th></tr></thead>
