@@ -75,10 +75,28 @@
     {% if o.dados %}
     <div class="tabela dados-lancar"><table>
       <caption>{{ {"incluir": "Dados para lançar", "corrigir_forma": "Dados para corrigir", "corrigir_valor": "Dados para corrigir",
-                   "excluir": "Dados do lançamento"}.get(o.acao, "Os dois lados") }}</caption>
+                   "excluir": "Dados do lançamento", "alterar": "Os dois lados"}.get(o.acao, "Os dois lados") }}</caption>
       <thead><tr><th>Lado</th><th>Administradora</th><th>Autorização</th><th>NSU</th><th class="num">Valor</th><th>Hora</th><th>Funcionário</th></tr></thead>
-      <tbody>{% for d in o.dados %}<tr><td>{{ d.lado }}</td><td>{{ d.administradora }}</td><td>{{ d.autorizacao }}</td><td>{{ d.nsu }}</td>
+      <tbody>{% for d in o.dados|rejectattr("lado", "in", ["Abastecimento", "Alterar"]) %}<tr><td>{{ d.lado }}</td><td>{{ d.administradora }}</td><td>{{ d.autorizacao }}</td><td>{{ d.nsu }}</td>
         <td class="num">{{ d.valor }}</td><td>{{ d.hora }}</td><td>{{ d.funcionario }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% endif %}
+    {% set alterar = o.dados|selectattr("lado", "equalto", "Alterar")|list %}
+    {% if alterar %}
+    <div class="tabela dados-lancar alterar"><table>
+      <caption>O que alterar no webPosto</caption>
+      <thead><tr><th>Campo</th><th>Está no webPosto</th><th>Deve ficar</th></tr></thead>
+      <tbody>{% for x in alterar %}<tr><td><b>{{ x.campo }}</b></td><td class="texto-critico">{{ x.de }}</td><td class="texto-ok"><b>{{ x.para }}</b></td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% endif %}
+    {% set abast = o.dados|selectattr("lado", "equalto", "Abastecimento")|list %}
+    {% if abast %}
+    <div class="tabela dados-lancar"><table>
+      <caption>Abastecimentos sugeridos pela hora e valor (API do webPosto)</caption>
+      <thead><tr><th>Hora</th><th class="num">Antes da venda</th><th class="num">Valor</th><th class="num">Diferença</th><th>Bico</th><th class="num">Litros</th><th>Frentista</th><th>Venda</th></tr></thead>
+      <tbody>{% for a in abast %}<tr{% if a.valor_igual %} class="linha-certa"{% endif %}><td class="data">{{ a.hora }}</td><td class="num">{{ a.minutos }} min</td>
+        <td class="num">{{ a.valor }}</td><td class="num">{% if a.valor_igual %}<span class="selo aprovado">valor igual</span>{% else %}{{ a.diferenca }}{% endif %}</td>
+        <td>{{ a.bico }}</td><td class="num">{{ a.litros }}</td><td>{{ a.funcionario }}</td><td>{{ a.venda }}</td></tr>{% endfor %}</tbody>
     </table></div>
     {% endif %}
     <p class="dica">{{ o.referencia }}{% if o.abastecimento %} · {{ o.abastecimento }}{% endif %}</p>

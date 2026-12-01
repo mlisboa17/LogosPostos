@@ -5,6 +5,18 @@
 <p class="sub">Resumo de hoje, {{ hoje }}.</p>
 
 {% if conferencias %}
+{% set conc = conferencias|selectattr("status", "equalto", "CONCILIADO")|list|length %}
+{% set ns = namespace(div=0, abertas=0, aprov=0) %}{% for c in conferencias %}{% set ns.div = ns.div + (c.divergencia|abs) %}{% set ns.abertas = ns.abertas + (c.linhas|selectattr("situacao", "equalto", "aberta")|list|length) %}{% set ns.aprov = ns.aprov + (c.blocos|selectattr("aprovacao")|list|length) %}{% endfor %}
+<div class="kpis">
+  <div class="kpi {{ 'aprovado' if conc == conferencias|length else 'rejeitado' }}"><span class="kpi-rotulo">Postos conciliados</span>
+    <span class="kpi-valor">{{ conc }} / {{ conferencias|length }}</span><span class="kpi-detalhe">em {{ dia_conferencia.strftime("%d/%m/%Y") }}</span><a class="cobre" href="/conferencia" aria-label="Abrir a conferência"></a></div>
+  <div class="kpi {{ 'rejeitado' if ns.div else 'aprovado' }}"><span class="kpi-rotulo">Divergência da rede</span>
+    <span class="kpi-valor">{{ ns.div|dinheiro }}</span><span class="kpi-detalhe">soma das diferenças, sem sinal</span></div>
+  <div class="kpi {{ 'pendente' if ns.abertas else 'aprovado' }}"><span class="kpi-rotulo">Ocorrências a tratar</span>
+    <span class="kpi-valor">{{ ns.abertas }}</span><span class="kpi-detalhe">de ontem, em todos os postos</span></div>
+  <div class="kpi info"><span class="kpi-rotulo">Aprovações</span><span class="kpi-valor">{{ ns.aprov }}</span>
+    <span class="kpi-detalhe">sistemas aprovados ontem</span></div>
+</div>
 <section class="conferencia-inicio" aria-labelledby="titulo-conf">
   <h2 id="titulo-conf">Conferência de {{ dia_conferencia.strftime("%d/%m/%Y") }}</h2>
   <div class="tabela"><table>

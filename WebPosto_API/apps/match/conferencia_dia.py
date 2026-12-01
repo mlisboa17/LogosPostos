@@ -72,6 +72,8 @@ class Linha:
     resultado: str
     acao: str
     situacao: str
+    tratado_por: str = ""   # quem resolveu (ou "automático")
+    tratado_em: str = ""    # quando (ISO)
 
     @property
     def diferenca(self) -> Decimal:
@@ -147,14 +149,17 @@ def montar(con, posto_id: int, dia: date) -> Conferencia | None:
     blocos = [b for tipo, nome in SISTEMAS if (b := _bloco(con, posto_id, tipo, nome, dia)) is not None]
     nome_por_tipo = dict(SISTEMAS)
     linhas = []
-    for r in con.execute("SELECT * FROM divergencia WHERE posto_id=? AND dia=? ORDER BY fonte, id",
+    for r in con.execute("SELECT d.*, u.nome AS tratado_por_nome FROM divergencia d LEFT JOIN usuario u"
+                         " ON u.id = d.resolvida_por WHERE d.posto_id=? AND d.dia=? ORDER BY d.fonte, d.id",
                          (posto_id, str(dia))):
         dados = json.loads(r["dados_json"]) if r["dados_json"] else []
         linhas.append(Linha(
             id=r["id"], dia=dia, sistema=nome_por_tipo.get(r["fonte"], r["fonte"]), identificador=_identificador(r, dados),
             valor_webposto=Decimal(r["valor_encontrado"] or 0), valor_site=Decimal(r["valor_esperado"] or 0),
             resultado=RESULTADO.get(r["tipo"], "Dados divergentes"), acao=r["correcao_pt"] or "",
-            situacao=r["situacao"]))
+            situacao=r["situacao"],
+            tratado_por=(r["tratado_por_nome"] or ("automático" if r["situacao"] != "aberta" else "")),
+            tratado_em=r["resolvida_em"] or ""))
     return Conferencia(posto, dia, blocos, linhas)
 
 
@@ -183,6 +188,8 @@ class Detalhe:
     site: list[dict]
     explicacao: str
     criterios: list[str]
+    abastecimentos: list[dict] = field(default_factory=list)
+    alterar: list[dict] = field(default_factory=list)
 
 
 def detalhe(con, divergencia_id: int) -> Detalhe | None:
@@ -203,8 +210,10 @@ def detalhe(con, divergencia_id: int) -> Detalhe | None:
                 "Administradora": d.get("administradora") or "—", "Funcionário": d.get("funcionario") or "—"}
 
     return Detalhe(linha, dia, [campos(d, False) for d in dados if d.get("lado") == "webPosto"],
-                   [campos(d, True) for d in dados if d.get("lado") != "webPosto"], r["explicacao_pt"] or "",
-                   json.loads(r["criterios_json"]) if r["criterios_json"] else [])
+                   [campos(d, True) for d in dados if d.get("lado") not in ("webPosto", "Abastecimento", "Alterar")],
+                   r["explicacao_pt"] or "", json.loads(r["criterios_json"]) if r["criterios_json"] else [],
+                   [d for d in dados if d.get("lado") == "Abastecimento"],
+                   [d for d in dados if d.get("lado") == "Alterar"])
 
 
 def valor(v) -> str:
@@ -330,6 +339,27 @@ class ConferenciaPeriodo:
     @property
     def divergencia(self) -> Decimal:
         return self.total_webposto - self.total_sites
+
+    @property
+    def dias_conciliados(self) -> int:
+        return sum(1 for c in self.dias if c.status == CONCILIADO)
+
+    @property
+    def abertas(self) -> int:
+        return sum(1 for l in self.linhas if l.situacao == "aberta")
+
+    @property
+    def aprovacoes(self) -> int:
+        return sum(1 for c in self.dias for b in c.blocos if b.aprovacao is not None)
+
+    @property
+    def aprovaveis(self) -> int:
+        return sum(1 for c in self.dias for b in c.blocos if b.aprovavel)
+
+    @property
+    def ultima_aprovacao(self):
+        todas = [b.aprovacao for c in self.dias for b in c.blocos if b.aprovacao is not None]
+        return max(todas, key=lambda a: a["aprovado_em"]) if todas else None
 
     @property
     def status(self) -> str:

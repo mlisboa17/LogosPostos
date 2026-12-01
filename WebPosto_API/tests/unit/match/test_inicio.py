@@ -84,8 +84,10 @@ def test_tela_inicio_e_caixa(fab, con):
     assert "Primeiros passos" in html and 'href="/comecar"' in html
     nav = html[html.index("<nav"):html.index("</nav>")]
     assert nav.index('href="/"') < nav.index('href="/conferencia"') < nav.index('href="/comecar"') < nav.index('href="/notas"')
-    assert 'href="/caixa"' not in nav and 'href="/premmia"' not in nav  # ficam nas abas da Conferência
-    abas = cli.get("/caixa").text
-    assert 'class="abas"' in abas and 'href="/premmia"' in abas and 'href="/pagbank"' in abas
+    for sub in ("/premmia", "/pagbank", "/caixa"):  # subitens da Conferência no menu lateral
+        assert f'class="sub" href="{sub}"' in nav
+    assert nav.index('href="/conferencia"') < nav.index('class="sub" href="/premmia"') < nav.index('href="/comecar"')
+    coletas = cli.get("/caixa").text
+    assert 'class="sub" href="/caixa" aria-current="page"' in coletas
     assert "<svg" in nav
     assert "Posto Alfa" in cli.get("/caixa").text

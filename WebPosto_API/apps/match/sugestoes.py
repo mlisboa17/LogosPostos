@@ -27,6 +27,7 @@ ACOES = {
     "corrigir_forma": "Corrigir a forma de pagamento",
     "corrigir_valor": "Corrigir o valor",
     "vincular": "Mesma venda: acertar o lançamento",
+    "alterar": "Alterar o lançamento no webPosto",
     "analisar": "Analisar manualmente",
 }
 _SEM_FRENTISTA = "funcionário não identificado"
@@ -109,6 +110,16 @@ def _a_maior_base(inv: Investigacao) -> Ocorrencia:
                           abastecimento=_abast(melhor.abastecimento), **base,
                           explicacao=f"Venda de {dinheiro(t.valor)} às {formatar_hora(t.momento)} está no Premmia"
                                      f" e não foi lançada no webPosto. Responsável: {quem}.",
+                          correcao=f"Lançar o Premmia de {dinheiro(t.valor)} (NSU {t.nsu or '—'}) no caixa de {quem}.")
+    frentistas = {c.abastecimento.frentista for c in inv.candidatos}
+    if len(inv.candidatos) > 1 and len(frentistas) == 1 and None not in frentistas:
+        a = inv.candidatos[0].abastecimento
+        quem = _frentista_abast(a)
+        return Ocorrencia(acao="incluir", funcionario=quem, abastecimento=_abast(a), **base,
+                          criterios=[f"{len(inv.candidatos)} abastecimentos possíveis, todos de {quem}",
+                                     "o frentista é certo mesmo sem saber qual abastecimento"],
+                          explicacao=f"Venda de {dinheiro(t.valor)} às {formatar_hora(t.momento)} está no Premmia"
+                                     f" e não foi lançada no webPosto. Os abastecimentos possíveis são todos de {quem}.",
                           correcao=f"Lançar o Premmia de {dinheiro(t.valor)} (NSU {t.nsu or '—'}) no caixa de {quem}.")
     if inv.candidatos:
         criterios = [f"{len(inv.candidatos)} abastecimentos possíveis, nenhum com certeza"] + [
@@ -216,16 +227,18 @@ def _dividido_com_abastecimento_base(g: list[Investigacao], abastecimentos, jane
     soma = sum((i.transacao.valor for i in g), Decimal(0))
     t0 = g[0].transacao
     achados = [a for a in abastecimentos if a.valor == soma and -tolerancia <= t0.momento - a.momento <= janela]
-    if len(achados) != 1:
+    frentistas = {a.frentista for a in achados}
+    if not achados or len(frentistas) != 1 or (len(achados) > 1 and None in frentistas):
         return None
-    a = achados[0]
+    a = min(achados, key=lambda x: abs(t0.momento - x.momento))
     quem = _frentista_abast(a)
     return Ocorrencia(
         acao="incluir", tipo="falta_no_webposto", valor=soma, funcionario=quem, nsu=t0.nsu, valor_premmia=soma,
         referencia=f"Premmia NSU {', '.join(i.transacao.nsu or '—' for i in g)} · {formatar_hora(t0.momento)}",
         abastecimento=_abast(a),
         criterios=[f"pagamento dividido em {len(g)} partes no Premmia ({_partes(g)})",
-                   "soma igual ao abastecimento", "único abastecimento compatível"],
+                   "soma igual ao abastecimento", "único abastecimento compatível" if len(achados) == 1
+                   else f"{len(achados)} abastecimentos possíveis, todos de {quem}"],
         explicacao=f"Venda de {dinheiro(soma)} paga com Premmia em {len(g)} partes ({_partes(g)}) às"
                    f" {formatar_hora(t0.momento)} não foi lançada no webPosto. Responsável: {quem}.",
         correcao=f"Lançar o Premmia de {dinheiro(soma)} no caixa de {quem}.")
@@ -330,21 +343,85 @@ def _resp(i: Investigacao) -> str:
     return i.responsavel if i.atribuicao == Atribuicao.ATRIBUIDO else _SEM_FRENTISTA
 
 
-def _a_maior(inv: Investigacao) -> Ocorrencia:
+JANELA_SUGESTAO = timedelta(minutes=30)  # abastecimentos mostrados como sugestão (mais largo que a regra)
+MAX_SUGERIDOS = 5
+
+
+def sugeridos(momento, valor: Decimal, abastecimentos, janela: timedelta = JANELA_SUGESTAO,
+              tolerancia: timedelta = TOLERANCIA_RELOGIO, limite: int = MAX_SUGERIDOS) -> list[dict]:
+    """Abastecimentos da API do webPosto perto da hora da venda: valor igual primeiro, depois o valor mais
+    próximo e o horário mais próximo. Cada um vira uma linha 'Abastecimento' nos dados da ocorrência."""
+    perto = [a for a in abastecimentos if -tolerancia <= momento - a.momento <= max(janela, JANELA_SUGESTAO)]
+    perto.sort(key=lambda a: (a.valor != valor, abs(a.valor - valor), abs(momento - a.momento)))
+    linhas = []
+    for a in perto[:limite]:
+        minutos = int((momento - a.momento) / timedelta(minutes=1))
+        linhas.append({
+            "lado": "Abastecimento", "codigo": str(a.codigo), "hora": formatar_hora(a.momento), "valor": dinheiro(a.valor),
+            "minutos": minutos, "valor_igual": a.valor == valor, "diferenca": dinheiro(a.valor - valor),
+            "bico": str(a.bico) if a.bico is not None else "—",
+            "litros": f"{a.litros:.2f} L".replace(".", ",") if a.litros is not None else "—",
+            "funcionario": _frentista_abast(a), "venda": str(a.venda_codigo) if a.venda_codigo else "—"})
+    return linhas
+
+
+def _a_maior(inv: Investigacao, abastecimentos=(), janela=JANELA_ABASTECIMENTO, tolerancia=TOLERANCIA_RELOGIO) -> Ocorrencia:
     oc = _a_maior_base(inv)
-    oc.dados = [_linha_t(inv.transacao, oc.funcionario)]
+    t = inv.transacao
+    oc.dados = [_linha_t(t, oc.funcionario)] + sugeridos(t.momento, t.valor, abastecimentos, janela, tolerancia)
     return oc
 
 
 def _a_menor(c: CartaoErp, abastecimentos, janela, tolerancia) -> Ocorrencia:
     oc = _a_menor_base(c, abastecimentos, janela, tolerancia)
-    oc.dados = [_linha_c(c)]
+    oc.dados = [_linha_c(c)] + sugeridos(c.momento, c.valor, abastecimentos, janela, tolerancia)
     return oc
+
+
+_BANDEIRAS = {"MASTERCARD": "MASTER", "MASTER": "MASTER", "VISA": "VISA", "ELO": "ELO", "HIPERCARD": "HIPER",
+              "HIPER": "HIPER", "AMEX": "AMEX", "AMERICAN EXPRESS": "AMEX", "CABAL": "CABAL", "BACEN": "PIX", "PIX": "PIX"}
+_HORA_MANUAL = timedelta(minutes=30)  # lançamento manual com hora mais longe que isso: hora errada
+
+
+def _bandeira_confere(t: TransacaoAdquirente, c: CartaoErp) -> bool | None:
+    """PagBank: a administradora do webPosto tem a bandeira da maquininha? None = não dá para saber."""
+    if t.adquirente != "PAGBANK" or not t.bandeira:
+        return None
+    chave = _BANDEIRAS.get(t.bandeira.strip().upper())
+    if chave is None:
+        return None
+    return chave in (c.administradora or "").upper()
+
+
+def mudancas(t: TransacaoAdquirente, c: CartaoErp, *, hora_minima: timedelta = timedelta(minutes=2)) -> list[dict]:
+    """O que alterar no lançamento do webPosto para ficar igual à maquininha: campo, está, deve ficar."""
+    saida = []
+    if abs(t.momento - c.momento) > hora_minima:
+        saida.append({"lado": "Alterar", "campo": "Hora", "de": formatar_hora(c.momento), "para": formatar_hora(t.momento)})
+    if _bandeira_confere(t, c) is False:
+        saida.append({"lado": "Alterar", "campo": "Bandeira / administradora", "de": c.administradora or "—",
+                      "para": _administradora_t(t)})
+    if t.adquirente == "PAGBANK" and t.nsu and t.nsu not in (c.nsu, c.nsu_tef):
+        saida.append({"lado": "Alterar", "campo": "NSU", "de": c.nsu or c.nsu_tef or "—", "para": t.nsu})
+    if t.adquirente == "PAGBANK" and t.autorizacao and c.autorizacao != t.autorizacao:
+        saida.append({"lado": "Alterar", "campo": "Autorização", "de": c.autorizacao or "—", "para": t.autorizacao})
+    return saida
+
+
+def _texto_mudancas(m: list[dict]) -> str:
+    return "; ".join(f"{x['campo']}: {x['de']} → {x['para']}" for x in m)
 
 
 def _vinculo(g: list[Investigacao], c: CartaoErp) -> Ocorrencia:
     oc = _vinculo_base(g, c)
     oc.dados = [_linha_t(i.transacao, _resp(i)) for i in g] + [_linha_c(c)]
+    if len(g) == 1:  # uma venda só: dá para dizer exatamente o que alterar
+        m = mudancas(g[0].transacao, c)
+        if m:
+            oc.acao = "alterar"
+            oc.correcao = f"Alterar no webPosto o lançamento de {dinheiro(c.valor)}: {_texto_mudancas(m)}."
+            oc.criterios.append("lançamento com " + ", ".join(x["campo"].lower() for x in m) + " diferente")
+            oc.dados += m
     return oc
 
 
@@ -357,7 +434,9 @@ def _dividido_com_abastecimento(g, abastecimentos, janela, tolerancia) -> Ocorre
 
 def _dividido_sem_certeza(g, abastecimentos, janela, tolerancia) -> Ocorrencia:
     oc = _dividido_sem_certeza_base(g, abastecimentos, janela, tolerancia)
-    oc.dados = [_linha_t(i.transacao, _SEM_FRENTISTA) for i in g]
+    soma = sum((i.transacao.valor for i in g), Decimal(0))
+    oc.dados = [_linha_t(i.transacao, _SEM_FRENTISTA) for i in g] + sugeridos(
+        g[0].transacao.momento, soma, abastecimentos, janela, tolerancia)
     return oc
 
 
@@ -431,7 +510,8 @@ def _ocorrencias(resultado: ResultadoCartoes, abastecimentos: Iterable[Abastecim
             ids = {i.transacao.identificador for i in escolhidas}
             usados_inv.update(ids)
             soltas = [i for i in soltas if i.transacao.identificador not in ids]
-    saida += [_a_maior(inv) for inv in invs if inv.transacao.identificador not in usados_inv]
+    saida += [_a_maior(inv, abastecimentos, janela, tolerancia) for inv in invs
+              if inv.transacao.identificador not in usados_inv]
     saida += [_a_menor(c, abastecimentos, janela, tolerancia) for c in cartoes if c.codigo not in usados_c]
     for grupo in resultado.grupos_provaveis:
         saida.append(_vinculo(sorted(grupo.investigacoes, key=lambda i: i.transacao.momento), grupo.cartao))
@@ -455,9 +535,21 @@ def _ocorrencias(resultado: ResultadoCartoes, abastecimentos: Iterable[Abastecim
             correcao="Confirmar e acertar o NSU/horário do lançamento no webPosto."))
         saida[-1].dados = [_linha_t(t, _SEM_FRENTISTA), _linha_c(c)]
     for cas in resultado.casados:
-        if not cas.valor_divergente:
-            continue
         t, c = cas.transacao, cas.cartao
+        if not cas.valor_divergente:
+            m = [x for x in mudancas(t, c, hora_minima=_HORA_MANUAL)
+                 if x["campo"] == "Bandeira / administradora" or (x["campo"] == "Hora" and _manual(c))]
+            if m:
+                saida.append(Ocorrencia(
+                    acao="alterar", tipo="dados_diferentes", valor=t.valor, funcionario=_funcionario_cartao(c),
+                    referencia=_ref_cartao(c), nsu=c.nsu or t.nsu, caixa_codigo=c.caixa_codigo, valor_premmia=t.valor,
+                    valor_webposto=c.valor, criterios=[f"mesmo cartão ({cas.chave}) e mesmo valor"] + [
+                        f"{x['campo'].lower()} diferente" for x in m],
+                    explicacao=f"A venda de {dinheiro(t.valor)} bate pelo {cas.chave.upper()}, mas foi lançada no webPosto"
+                               f" com {_texto_mudancas(m).lower()} ({_funcionario_cartao(c)}).",
+                    correcao=f"Alterar no webPosto: {_texto_mudancas(m)}."))
+                saida[-1].dados = [_linha_t(t, _funcionario_cartao(c)), _linha_c(c)] + m
+            continue
         saida.append(Ocorrencia(
             acao="corrigir_valor", tipo="valor_diferente", valor=abs(t.valor - c.valor),
             funcionario=_funcionario_cartao(c), referencia=_ref_cartao(c), nsu=c.nsu or t.nsu,
@@ -466,7 +558,9 @@ def _ocorrencias(resultado: ResultadoCartoes, abastecimentos: Iterable[Abastecim
             explicacao=f"O Premmia registrou {dinheiro(t.valor)} e o webPosto tem {dinheiro(c.valor)}"
                        f" ({_funcionario_cartao(c)}).",
             correcao=f"Corrigir o valor do lançamento para {dinheiro(t.valor)} no webPosto."))
-        saida[-1].dados = [_linha_t(t, _funcionario_cartao(c)), _linha_c(c)]
+        saida[-1].dados = [_linha_t(t, _funcionario_cartao(c)), _linha_c(c)] + [
+            {"lado": "Alterar", "campo": "Valor", "de": dinheiro(c.valor), "para": dinheiro(t.valor)}] + [
+            x for x in mudancas(t, c, hora_minima=_HORA_MANUAL) if x["campo"] == "Bandeira / administradora"]
     por_cartao: dict[int, Ocorrencia] = {}
     for o in saida:
         for parte in o.referencia.split(" · "):

@@ -3,21 +3,49 @@
 {% block titulo %}Conferência{% endblock %}
 {% block conteudo %}
 {% macro status(s) %}<span class="conf-status {{ s.split(' ')[0] }}">{{ s }}</span>{% endmacro %}
-<h1>Conferência</h1>
-{% if not conf %}<p class="vazio">Nenhum posto seu.</p>{% else %}
+{% if not conf %}<h1>Conferência</h1><p class="vazio">Nenhum posto seu.</p>{% else %}
+<div class="cabeca-pagina">
+  <div>
+    <h1>Conferência · {{ conf.posto.apelido or conf.posto.nome }}</h1>
+    <p class="sub"><b>{{ "DATA" if periodo.um_dia else "PERÍODO" }}: {{ periodo.rotulo }}</b> · sem tolerância: R$ 0,01 já é divergência{% if not periodo.um_dia %}, dia a dia{% endif %}.</p>
+  </div>
+  <div class="acoes-topo">
+    <a class="botao secundario" href="/conferencia/planilha?posto_id={{ conf.posto.id }}&amp;inicio={{ periodo.inicio.isoformat() }}&amp;fim={{ periodo.fim.isoformat() }}">Baixar planilha do período</a>
+    {% if pode_aprovar and conf.aprovaveis %}
+    <form method="post" action="/conferencia/aprovar?posto_id={{ conf.posto.id }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="fonte" value="{{ conf.blocos|selectattr('aprovaveis')|map(attribute='tipo')|join(',') }}">
+      <input type="hidden" name="inicio" value="{{ periodo.inicio.isoformat() }}"><input type="hidden" name="fim" value="{{ periodo.fim.isoformat() }}">
+      <button type="submit">Aprovar tudo que confere ({{ conf.aprovaveis }})</button>
+    </form>{% endif %}
+  </div>
+</div>
 
-<form method="get" action="/conferencia" class="conf-topo">
-  <input type="hidden" name="inicio" value="{{ periodo.inicio.isoformat() }}"><input type="hidden" name="fim" value="{{ periodo.fim.isoformat() }}">
-  <label>Posto <select name="posto_id" onchange="this.form.submit()">
-    {% for p in postos %}<option value="{{ p.id }}"{% if p.id == conf.posto.id %} selected{% endif %}>{{ p.apelido or p.nome }}</option>{% endfor %}
-  </select></label>
-  {% if anterior %}<a class="botao secundario" href="{{ link_dia(anterior) }}" aria-label="Dia anterior">‹ dia anterior</a>{% endif %}
-  {% if seguinte %}<a class="botao secundario" href="{{ link_dia(seguinte) }}" aria-label="Dia seguinte">dia seguinte ›</a>{% endif %}
-  <noscript><button type="submit">Ver</button></noscript>
-</form>
-{{ filtro(periodo, chips_periodo, "/conferencia", {"posto_id": conf.posto.id}, ontem) }}
-<p class="sub"><b>{{ "DATA" if periodo.um_dia else "PERÍODO" }}: {{ periodo.rotulo }}</b> · {{ conf.posto.apelido or conf.posto.nome }} · sem tolerância: R$ 0,01 já é divergência{% if not periodo.um_dia %}, dia a dia{% endif %}.</p>
-<p><a class="botao secundario" href="/conferencia/planilha?posto_id={{ conf.posto.id }}&amp;inicio={{ periodo.inicio.isoformat() }}&amp;fim={{ periodo.fim.isoformat() }}">Baixar planilha do período</a></p>
+<div class="barra-filtros">
+  <form method="get" action="/conferencia" class="conf-topo">
+    <input type="hidden" name="inicio" value="{{ periodo.inicio.isoformat() }}"><input type="hidden" name="fim" value="{{ periodo.fim.isoformat() }}">
+    <label>Posto <select name="posto_id" onchange="this.form.submit()">
+      {% for p in postos %}<option value="{{ p.id }}"{% if p.id == conf.posto.id %} selected{% endif %}>{{ p.apelido or p.nome }}</option>{% endfor %}
+    </select></label>
+    {% if anterior %}<a class="botao secundario" href="{{ link_dia(anterior) }}" aria-label="Dia anterior">‹ dia anterior</a>{% endif %}
+    {% if seguinte %}<a class="botao secundario" href="{{ link_dia(seguinte) }}" aria-label="Dia seguinte">dia seguinte ›</a>{% endif %}
+    <noscript><button type="submit">Ver</button></noscript>
+  </form>
+  {{ filtro(periodo, chips_periodo, "/conferencia", {"posto_id": conf.posto.id}, ontem) }}
+</div>
+
+{% set geral = {"CONCILIADO": "aprovado", "DIVERGENTE": "rejeitado", "SEM DADOS": "pendente"} %}
+<div class="kpis">
+  <div class="kpi {{ geral[conf.status] }}"><span class="kpi-rotulo">Status geral</span><span class="kpi-valor">{{ conf.status }}</span>
+    <span class="kpi-detalhe">{{ conf.blocos|length }} sistema(s) conferido(s)</span></div>
+  <div class="kpi {{ 'rejeitado' if conf.divergencia != 0 else 'aprovado' }}"><span class="kpi-rotulo">Divergência total</span>
+    <span class="kpi-valor">{{ conf.divergencia|dinheiro }}</span><span class="kpi-detalhe">webPosto − sites</span></div>
+  <div class="kpi info"><span class="kpi-rotulo">Dias conciliados</span><span class="kpi-valor">{{ conf.dias_conciliados }} / {{ conf.dias|length }}</span>
+    <span class="kpi-detalhe">no período</span></div>
+  <div class="kpi {{ 'pendente' if conf.abertas else 'aprovado' }}"><span class="kpi-rotulo">A tratar</span><span class="kpi-valor">{{ conf.abertas }}</span>
+    <span class="kpi-detalhe">de {{ conf.linhas|length }} divergência(s)</span></div>
+  <div class="kpi {{ 'aprovado' if conf.aprovacoes else '' }}"><span class="kpi-rotulo">Aprovações</span><span class="kpi-valor">{{ conf.aprovacoes }}</span>
+    <span class="kpi-detalhe">{% set ua = conf.ultima_aprovacao %}{% if ua %}última: {{ ua["aprovado_por_nome"] or "automática" }} · {{ ua["aprovado_em"]|data_hora }}{% else %}{{ conf.aprovaveis }} dia(s) podem ser aprovados{% endif %}</span></div>
+</div>
 {% if request.query_params.get("aprovados") %}<p class="aviso ok" role="status">{{ request.query_params.get("aprovados") }} dia(s) aprovado(s).</p>{% endif %}
 
 <div class="conf-blocos">
@@ -48,12 +76,7 @@
     <div class="conf-linha conf-dif"><span>DIVERGÊNCIA TOTAL</span><b class="{{ 'texto-critico' if conf.divergencia != 0 }}">{{ conf.divergencia|dinheiro }}</b></div>
     {{ status(conf.status) }}
     {% if conf.status == "DIVERGENTE" %}<p class="conf-acao">{{ "WebPostos está MAIOR que os sites." if conf.divergencia > 0 else ("WebPostos está MENOR que os sites." if conf.divergencia < 0 else "Os totais batem, mas há dia com diferença: veja o quadro dia a dia.") }}</p>{% endif %}
-    {% if pode_aprovar and conf.blocos|selectattr("aprovaveis")|list|length > 1 %}
-    <form method="post" action="/conferencia/aprovar?posto_id={{ conf.posto.id }}" class="acoes-empresa">
-      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="fonte" value="{{ conf.blocos|selectattr('aprovaveis')|map(attribute='tipo')|join(',') }}">
-      <input type="hidden" name="inicio" value="{{ periodo.inicio.isoformat() }}"><input type="hidden" name="fim" value="{{ periodo.fim.isoformat() }}">
-      <button type="submit">Aprovar tudo que confere</button>
-    </form>{% endif %}
+
   </section>
 </div>
 {% if pode_aprovar %}
@@ -70,10 +93,10 @@
 
 {% if not periodo.um_dia %}
 <h2>DIA A DIA</h2>
-<div class="tabela"><table>
+<div class="tabela rolavel"><table>
   <thead><tr><th>Dia</th>{% for b in conf.blocos %}<th>{{ b.sistema }}</th>{% endfor %}<th>Status</th></tr></thead>
   <tbody>{% for c in conf.dias %}<tr>
-    <td><a href="{{ link_dia(c.dia) }}">{{ c.dia.strftime("%d/%m/%Y") }}</a></td>
+    <td class="data"><a href="{{ link_dia(c.dia) }}">{{ c.dia.strftime("%d/%m/%Y") }}</a></td>
     {% for bp in conf.blocos %}{% set b = c.blocos|selectattr("tipo", "equalto", bp.tipo)|first %}
     <td>{% if not b %}—{% elif b.status == "CONCILIADO" %}<span class="conf-status CONCILIADO">✓{{ " aprovado" if b.aprovacao else " conciliado" }}</span>
       {% elif b.status == "DIVERGENTE" %}<span class="conf-status DIVERGENTE">{{ b.diferenca|dinheiro }}</span>
@@ -84,14 +107,16 @@
 
 <h2>DIVERGÊNCIAS ENCONTRADAS · Quantidade: {{ conf.linhas|length }}</h2>
 {% if conf.linhas %}
-<div class="tabela"><table>
-  <thead><tr><th>Data</th><th>Sistema</th><th>Identificador</th><th class="num">Valor Webpostos</th><th class="num">Valor Site</th><th class="num">Diferença</th><th>Resultado</th><th>Situação</th></tr></thead>
+<div class="tabela rolavel"><table>
+  <thead><tr><th>Data</th><th>Sistema</th><th>Identificador</th><th class="num">Valor Webpostos</th><th class="num">Valor Site</th><th class="num">Diferença</th><th>Resultado</th><th>Situação</th><th>Tratado por</th></tr></thead>
   <tbody>{% for l in conf.linhas %}<tr>
-    <td>{{ l.dia.strftime("%d/%m/%Y") }}</td><td>{{ l.sistema }}</td>
+    <td class="data">{{ l.dia.strftime("%d/%m/%Y") }}</td><td>{{ l.sistema }}</td>
     <td><a href="/conferencia/ocorrencia/{{ l.id }}">{{ l.identificador }}</a></td>
     <td class="num">{{ l.valor_webposto|dinheiro }}</td><td class="num">{{ l.valor_site|dinheiro }}</td>
     <td class="num {{ 'texto-critico' if l.diferenca != 0 }}">{{ l.diferenca|dinheiro }}</td>
-    <td>{{ l.resultado }}</td><td>{{ {"aberta": "a tratar", "resolvida": "✅ resolvida", "nao_procede": "não procede"}[l.situacao] }}</td></tr>{% endfor %}</tbody>
+    <td>{{ l.resultado }}</td>
+    <td>{% set sel = {"aberta": ("pendente", "a tratar"), "resolvida": ("aprovado", "resolvida"), "nao_procede": ("neutro", "não procede")}[l.situacao] %}<span class="selo {{ sel[0] }}">{{ sel[1] }}</span></td>
+    <td>{% if l.tratado_por %}<span class="aprovador">{{ l.tratado_por }} <small>{{ l.tratado_em|data_hora }}</small></span>{% else %}<span class="dica">—</span>{% endif %}</td></tr>{% endfor %}</tbody>
 </table></div>
 <p class="dica">Clique no identificador para ver os dois lados e a ação recomendada.</p>
 {% elif conf.comparados %}<p class="aviso ok">Nenhuma divergência no período.</p>{% endif %}

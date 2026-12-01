@@ -180,7 +180,8 @@ def test_venda_em_dinheiro_e_lancamento_manual_do_mesmo_valor_sao_a_mesma_venda(
     inv = _inv(_t("179.46", 11, 12), Atribuicao.ATRIBUIDO, [cand], frentista=299244, nome="RONALDO", troca=True)
     manual = _c(214803713, "179.46", 12, 0, frentista=None, nome=None)
     [o] = sugestoes.ocorrencias(_r(a_maior=(inv,), a_menor=(manual,)), [a])
-    assert o.acao == "vincular" and "11:12" in o.explicacao and "12:00" in o.explicacao
+    assert o.acao == "alterar" and "11:12" in o.explicacao and "12:00" in o.explicacao
+    assert {"lado": "Alterar", "campo": "Hora", "de": "12:00", "para": "11:12"} in o.dados
     assert o.funcionario == "RONALDO (299244)"
 
 
@@ -270,7 +271,8 @@ def test_lancamento_manual_com_hora_redonda_e_mesma_venda():
     inv = _inv(_t("371.23", 8, 16), Atribuicao.SEM_ABASTECIMENTO)
     par = ParProvavel(investigacao=inv, cartao=_c(214221200, "371.23", 1, 0, frentista=None, nome=None))
     [o] = sugestoes.ocorrencias(_rp(pares_provaveis=(par,)), [])
-    assert o.acao == "vincular" and "hora redonda (01:00)" in o.criterios[0]
+    assert o.acao == "alterar" and "hora redonda (01:00)" in o.criterios[0]
+    assert "Hora: 01:00 → 08:16" in o.correcao
 
 
 # ---------------------------------------------------------------- dados para lançar/corrigir
@@ -281,8 +283,9 @@ def test_incluir_traz_os_dados_da_maquininha_para_lancar():
     a = _a(123, "57.30", 10, 2)
     cand = Candidato(abastecimento=a, pontos=88, motivos=("valor igual",), venda_em_dinheiro=False)
     [o] = sugestoes.ocorrencias(_rp(a_maior=(_inv(t, Atribuicao.ATRIBUIDO, [cand], frentista=7, nome="JOSÉ"),)), [a])
-    assert o.dados == [{"lado": "PagBank", "administradora": "PagBank ELO CREDITO", "autorizacao": "A1B2C3",
-                        "nsu": "630713422704", "valor": "R$ 57,30", "hora": "10:05", "funcionario": "JOSÉ (7)"}]
+    assert o.dados[0] == {"lado": "PagBank", "administradora": "PagBank ELO CREDITO", "autorizacao": "A1B2C3",
+                          "nsu": "630713422704", "valor": "R$ 57,30", "hora": "10:05", "funcionario": "JOSÉ (7)"}
+    assert [d["lado"] for d in o.dados[1:]] == ["Abastecimento"] and o.dados[1]["codigo"] == "123"
 
 
 def test_excluir_e_corrigir_valor_trazem_o_lancamento_do_webposto():
@@ -295,8 +298,9 @@ def test_excluir_e_corrigir_valor_trazem_o_lancamento_do_webposto():
     cas = Casamento(transacao=_t("143.92", 10, 44), cartao=_c(902, "120.03", 10, 44), chave="nsu",
                     valor_divergente=True, diferenca=Decimal("23.89"))
     [v] = sugestoes.ocorrencias(_rp(casados=(cas,)), [])
-    assert [d["lado"] for d in v.dados] == ["Premmia", "webPosto"]  # o lado vem da transação (_t cria Premmia)
-    assert [d["valor"] for d in v.dados] == ["R$ 143,92", "R$ 120,03"]
+    assert [d["lado"] for d in v.dados] == ["Premmia", "webPosto", "Alterar"]  # o lado vem da transação (_t cria Premmia)
+    assert v.dados[2] == {"lado": "Alterar", "campo": "Valor", "de": "R$ 120,03", "para": "R$ 143,92"}
+    assert [d["valor"] for d in v.dados[:2]] == ["R$ 143,92", "R$ 120,03"]
 
 
 def test_lote_lista_cada_venda_e_o_lancamento():
@@ -312,3 +316,90 @@ def test_pix_do_pagbank_aparece_como_pix():
                             valor=Decimal("100.00"), momento=_h(5, 26), bandeira="BACEN")
     [o] = sugestoes.ocorrencias(_rp(a_maior=(_inv(t, Atribuicao.SEM_ABASTECIMENTO),)), [])
     assert o.dados[0]["administradora"] == "PagBank PIX"
+
+
+
+# ---------------------------------------------------------------- sugestão pela hora e valor do abastecimento
+
+def test_sugeridos_pela_hora_e_valor_do_abastecimento():
+    abast = [_a(1, "100.00", 10, 1, frentista=7, nome="JOSÉ"),      # valor igual, 4 min antes
+             _a(2, "100.00", 9, 50, frentista=8, nome="ANA"),       # valor igual, 15 min antes
+             _a(3, "99.50", 10, 3, frentista=9, nome="CARLOS"),     # valor próximo
+             _a(4, "40.00", 10, 4, frentista=10, nome="RUI"),       # valor longe
+             _a(5, "100.00", 8, 0, frentista=11, nome="BIA")]       # fora da janela (2 h antes)
+    linhas = sugestoes.sugeridos(_h(10, 5), Decimal("100.00"), abast)
+    assert [l["codigo"] for l in linhas] == ["1", "2", "3", "4"]
+    assert linhas[0]["valor_igual"] and linhas[0]["minutos"] == 4 and linhas[0]["funcionario"] == "JOSÉ (7)"
+    assert linhas[2]["diferenca"] == "-R$ 0,50" and not linhas[2]["valor_igual"]
+
+
+def test_analisar_mostra_os_abastecimentos_possiveis():
+    a1, a2 = _a(1, "50.00", 10, 1, frentista=7), _a(2, "50.00", 10, 3, frentista=8, nome="ANA")
+    cands = [Candidato(abastecimento=x, pontos=70, motivos=("valor igual",), venda_em_dinheiro=False) for x in (a1, a2)]
+    [o] = sugestoes.ocorrencias(_r(a_maior=(_inv(_t("50.00", 10, 5), Atribuicao.SUGESTAO, cands),)), [a1, a2])
+    abast = [d for d in o.dados if d["lado"] == "Abastecimento"]
+    assert o.acao == "analisar" and [d["codigo"] for d in abast] == ["2", "1"]  # mais perto da hora primeiro
+    assert abast[0]["funcionario"] == "ANA (8)"
+
+
+def test_webposto_sem_premmia_mostra_abastecimentos_perto_do_lancamento():
+    c = _c(900, "40.00", 15, 0)
+    [o] = sugestoes.ocorrencias(_r(a_menor=(c,)), [_a(9, "45.00", 14, 50, frentista=3, nome="LIA")])
+    assert o.acao == "excluir" and o.dados[1]["lado"] == "Abastecimento" and o.dados[1]["diferenca"] == "R$ 5,00"
+
+
+
+def test_varios_abastecimentos_do_mesmo_frentista_dao_o_funcionario():
+    """Doze 13/11 22:27: Premmia 5 + 95; dois abastecimentos de R$ 100 do mesmo frentista (Caio)."""
+    partes = (_inv(_t("5.00", 22, 27, nsu="A"), Atribuicao.SEM_ABASTECIMENTO),
+              _inv(_t("95.00", 22, 27, nsu="B"), Atribuicao.SEM_ABASTECIMENTO))
+    abast = [_a(1, "100.00", 22, 23, frentista=299245, nome="CAIO"), _a(2, "100.00", 22, 21, frentista=299245, nome="CAIO")]
+    [o] = sugestoes.ocorrencias(_r(a_maior=partes), abast)
+    assert o.acao == "incluir" and o.funcionario == "CAIO (299245)"
+    assert "2 abastecimentos possíveis, todos de CAIO (299245)" in o.criterios
+    a1, a2 = _a(1, "50.00", 10, 1, frentista=7, nome="JOSÉ"), _a(2, "50.00", 10, 3, frentista=7, nome="JOSÉ")
+    cands = [Candidato(abastecimento=x, pontos=70, motivos=("valor igual",), venda_em_dinheiro=False) for x in (a1, a2)]
+    [u] = sugestoes.ocorrencias(_r(a_maior=(_inv(_t("50.00", 10, 5), Atribuicao.SUGESTAO, cands),)), [a1, a2])
+    assert u.acao == "incluir" and u.funcionario == "JOSÉ (7)" and not u.nao_resolvida
+
+
+
+# ---------------------------------------------------------------- lançamento manual com hora ou bandeira errada
+
+def _tp(valor, hh, mm, bandeira, nsu="630713422704", aut="576343"):
+    return TransacaoAdquirente(adquirente="PAGBANK", identificador=f"pb{nsu}", nsu=nsu, autorizacao=aut,
+                               valor=Decimal(valor), momento=_h(hh, mm), bandeira=bandeira)
+
+
+def _cp(valor, hh, mm, administradora, manual=False, nsu="630713422704"):
+    return CartaoErp(codigo=950, empresa_codigo=1, venda_codigo=None if manual else 381109912, valor=Decimal(valor),
+                     momento=_h(hh, mm), administradora=administradora, nsu=nsu, nsu_tef=None, autorizacao="576343",
+                     frentista=9, nome_frentista="MARIA", tipo_inclusao="Manualmente" if manual else None, caixa_codigo=55)
+
+
+def test_bandeira_errada_mesmo_batendo_pelo_nsu_manda_alterar():
+    cas = Casamento(transacao=_tp("143.92", 10, 44, "MASTERCARD"), cartao=_cp("143.92", 10, 44, "VISA CREDITO PAGSEGURO"),
+                    chave="nsu")
+    [o] = sugestoes.ocorrencias(_rp(casados=(cas,)), [])
+    assert o.acao == "alterar" and o.tipo == "dados_diferentes"
+    [m] = [d for d in o.dados if d["lado"] == "Alterar"]
+    assert m == {"lado": "Alterar", "campo": "Bandeira / administradora", "de": "VISA CREDITO PAGSEGURO",
+                 "para": "PagBank MASTERCARD"}
+    assert "Bandeira / administradora: VISA CREDITO PAGSEGURO → PagBank MASTERCARD" in o.correcao
+
+
+def test_bandeira_certa_nao_gera_ocorrencia():
+    cas = Casamento(transacao=_tp("50.00", 9, 0, "VISA"), cartao=_cp("50.00", 9, 1, "VISA CREDITO PAGSEGURO"), chave="nsu")
+    assert sugestoes.ocorrencias(_rp(casados=(cas,)), []) == []
+    pix = Casamento(transacao=_tp("50.00", 9, 0, "BACEN", nsu=None, aut=None), cartao=_cp("50.00", 9, 0, "PIX PAGBANK", nsu=None),
+                    chave="valor_hora")
+    assert sugestoes.ocorrencias(_rp(casados=(pix,)), []) == []
+
+
+def test_lancamento_manual_com_hora_errada_manda_alterar_a_hora():
+    cas = Casamento(transacao=_tp("80.00", 8, 16, "ELO"), cartao=_cp("80.00", 1, 0, "ELO CREDITO PAGSEGURO", manual=True),
+                    chave="nsu")
+    [o] = sugestoes.ocorrencias(_rp(casados=(cas,)), [])
+    assert o.acao == "alterar" and "Hora: 01:00 → 08:16" in o.correcao
+    nao_manual = Casamento(transacao=_tp("80.00", 8, 16, "ELO"), cartao=_cp("80.00", 9, 0, "ELO CREDITO PAGSEGURO"), chave="nsu")
+    assert sugestoes.ocorrencias(_rp(casados=(nao_manual,)), []) == []  # lançado pelo PDV: a hora é a do sistema

@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/static/estilo.css">
 {% block cabeca %}{% endblock %}
 </head>
-<body>
+<body{% if menu %} class="com-menu"{% endif %}>
 <a class="pular" href="#conteudo">Pular para o conteúdo</a>
 {% set icones = {
   "/": '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
@@ -20,17 +20,23 @@
   "/premmia": '<path d="M3 7h18v10H3z"/><circle cx="12" cy="12" r="2.5"/><path d="M6 10v4M18 10v4"/>',
   "/configuracoes": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M4.9 19.1 7 17m10-10 2.1-2.1"/>',
 } %}
+{% set grupos = {"/": "Operação", "/comecar": "Fiscal", "/notas": None if "/comecar" in menu|map("first")|list else "Fiscal", "/configuracoes": "Sistema"} %}
 {% if menu %}
-<header class="topo">
+<aside class="lateral">
   <strong class="marca">Logos Match</strong>
-  <nav aria-label="Menu principal">
-    {% for url, rotulo in menu %}<a href="{{ url }}"{% if url == atual %} aria-current="page"{% endif %}>{% if icones.get(url) %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ icones[url]|safe }}</svg>{% endif %}{{ rotulo }}</a>{% endfor %}
+  <nav class="menu-lateral" aria-label="Menu principal">
+    {% for url, rotulo in menu %}
+    {% if grupos.get(url) %}<span class="grupo">{{ grupos[url] }}</span>{% endif %}
+    <a href="{{ url }}"{% if url == atual and (url != "/conferencia" or caminho.startswith("/conferencia")) %} aria-current="page"{% endif %}>{% if icones.get(url) %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ icones[url]|safe }}</svg>{% endif %}{{ rotulo }}</a>
+    {% if url == "/conferencia" and abas_conferencia %}{% for sub, srot in abas_conferencia[1:] %}<a class="sub" href="{{ sub }}"{% if caminho.startswith(sub) or (sub == "/caixa" and caminho.startswith(("/coleta", "/historico"))) %} aria-current="page"{% endif %}>{{ srot }}</a>{% endfor %}{% endif %}
+    {% endfor %}
   </nav>
   <form method="post" action="/sair" class="sair">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <span>{{ usuario_nome }}</span> <button type="submit" class="secundario">Sair</button>
+    <span class="usuario" data-inicial="{{ (usuario_nome or '?')[:1]|upper }}">{{ usuario_nome }}</span>
+    <button type="submit" class="secundario">Sair</button>
   </form>
-</header>
+</aside>
 {% endif %}
 <main id="conteudo">
   {% if mensagem %}<p class="aviso ok" role="status">{{ mensagem }}</p>{% endif %}

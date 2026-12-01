@@ -18,6 +18,29 @@
   {% endfor %}
 </div>
 
+{% if det.alterar %}
+<section class="cartao">
+  <h2>O QUE ALTERAR NO WEBPOSTO</h2>
+  <div class="tabela"><table>
+    <thead><tr><th>Campo</th><th>Está no webPosto</th><th>Deve ficar</th></tr></thead>
+    <tbody>{% for a in det.alterar %}<tr><td><b>{{ a.campo }}</b></td><td class="texto-critico">{{ a.de }}</td><td class="texto-ok"><b>{{ a.para }}</b></td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
+
+{% if det.abastecimentos %}
+<section class="cartao">
+  <h2>ABASTECIMENTOS SUGERIDOS PELA HORA E VALOR</h2>
+  <p class="dica">Da API de abastecimentos do webPosto, perto do horário da venda. Valor igual primeiro, depois o mais próximo.</p>
+  <div class="tabela"><table>
+    <thead><tr><th>Hora</th><th class="num">Antes da venda</th><th class="num">Valor</th><th class="num">Diferença</th><th>Bico</th><th class="num">Litros</th><th>Frentista</th><th>Venda</th></tr></thead>
+    <tbody>{% for a in det.abastecimentos %}<tr{% if a.valor_igual %} class="linha-certa"{% endif %}><td class="data">{{ a.hora }}</td><td class="num">{{ a.minutos }} min</td>
+      <td class="num">{{ a.valor }}</td><td class="num">{% if a.valor_igual %}<span class="selo aprovado">valor igual</span>{% else %}{{ a.diferenca }}{% endif %}</td>
+      <td>{{ a.bico }}</td><td class="num">{{ a.litros }}</td><td>{{ a.funcionario }}</td><td>{{ a.venda }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
+
 <section class="cartao">
   <h2>AÇÃO NECESSÁRIA</h2>
   <p>{{ det.explicacao }}</p>
