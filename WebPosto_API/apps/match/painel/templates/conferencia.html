@@ -17,6 +17,7 @@
 </form>
 {{ filtro(periodo, chips_periodo, "/conferencia", {"posto_id": conf.posto.id}, ontem) }}
 <p class="sub"><b>{{ "DATA" if periodo.um_dia else "PERÍODO" }}: {{ periodo.rotulo }}</b> · {{ conf.posto.apelido or conf.posto.nome }} · sem tolerância: R$ 0,01 já é divergência{% if not periodo.um_dia %}, dia a dia{% endif %}.</p>
+<p><a class="botao secundario" href="/conferencia/planilha?posto_id={{ conf.posto.id }}&amp;inicio={{ periodo.inicio.isoformat() }}&amp;fim={{ periodo.fim.isoformat() }}">Baixar planilha do período</a></p>
 {% if request.query_params.get("aprovados") %}<p class="aviso ok" role="status">{{ request.query_params.get("aprovados") }} dia(s) aprovado(s).</p>{% endif %}
 
 <div class="conf-blocos">
@@ -30,7 +31,7 @@
     {% if not periodo.um_dia %}<p class="dica">{{ b.dias|length }} dia(s): {{ b.divergentes }} divergente(s){% if b.sem_dados %}, {{ b.sem_dados }} sem dados{% endif %}, {{ b.aprovados }} aprovado(s).</p>{% endif %}
     {% if b.motivo_sem_dados %}<p class="dica">{{ b.motivo_sem_dados }}</p>{% endif %}
     {% if b.acao %}<div class="conf-acao"><b>{{ b.acao[0] }}</b>{% if b.acao[1] %}<ul>{% for c in b.acao[1] %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}</div>{% endif %}
-    {% if periodo.um_dia and b.dias and b.dias[0].aprovacao %}<p class="resolucao estado-ok">✅ Aprovado por {{ b.dias[0].aprovacao["aprovado_por_nome"] or "—" }} em {{ b.dias[0].aprovacao["aprovado_em"]|data_hora }}</p>{% endif %}
+    {% if periodo.um_dia and b.dias and b.dias[0].aprovacao %}<p class="resolucao estado-ok">✅ Aprovado {{ ("por " ~ b.dias[0].aprovacao["aprovado_por_nome"]) if b.dias[0].aprovacao["aprovado_por_nome"] else "automaticamente" }} em {{ b.dias[0].aprovacao["aprovado_em"]|data_hora }}</p>{% endif %}
     {% if pode_aprovar and b.aprovaveis %}
     <form method="post" action="/conferencia/aprovar?posto_id={{ conf.posto.id }}" class="acoes-empresa">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="fonte" value="{{ b.tipo }}">
@@ -55,7 +56,17 @@
     </form>{% endif %}
   </section>
 </div>
-{% if pode_aprovar %}<p class="dica">Aprovar só aparece para os dias em que o total do webPosto é igual ao do site, até o centavo. A aprovação fecha as ocorrências desses dias e deixa de valer se uma nova coleta mudar os totais.</p>{% endif %}
+{% if pode_aprovar %}
+<details class="cartao automacao"{% if aprovar_auto %} open{% endif %}><summary><b>Automação</b>{% if aprovar_auto %} · aprovação automática ligada{% endif %}</summary>
+  <form method="post" action="/conferencia/automacao?posto_id={{ conf.posto.id }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label><input type="checkbox" name="aprovar_auto" value="1"{% if aprovar_auto %} checked{% endif %}> Aprovar sozinho, depois de cada coleta, os dias em que o total de {{ conf.posto.apelido or conf.posto.nome }} confere até o centavo</label>
+    <label><input type="checkbox" name="avisar_todo_dia" value="1"{% if avisar_todo %} checked{% endif %}> Mandar o aviso do dia mesmo quando tudo confere (todos os postos)</label>
+    <button type="submit" class="secundario">Salvar</button>
+  </form>
+  <p class="dica">Sem a segunda opção, o Telegram/e-mail só avisa quando há divergência, dia sem dados ou algo a tratar. Toda segunda chega o resumo da semana; todo dia 1, a planilha do mês anterior (também para a contabilidade).</p>
+</details>
+<p class="dica">Aprovar só aparece para os dias em que o total do webPosto é igual ao do site, até o centavo. A aprovação fecha as ocorrências desses dias e deixa de valer se uma nova coleta mudar os totais.</p>{% endif %}
 
 {% if not periodo.um_dia %}
 <h2>DIA A DIA</h2>

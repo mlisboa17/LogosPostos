@@ -108,6 +108,16 @@ def _despachar(canal, assunto: str, texto: str, anexo) -> None:
         raise CanalErro("Tipo de canal desconhecido.")
 
 
+def precisa_avisar(con, posto, dia: date) -> bool:
+    """Avisa se o dia diverge, ficou sem dados ou tem algo a tratar (ou se pediram aviso todo dia)."""
+    if banco.avisar_todo_dia(con):
+        return True
+    conf = _conferencia(con, posto, dia)
+    if conf is None:
+        return True  # posto sem Premmia/PagBank: mantém o aviso de sempre
+    return conf.status != "CONCILIADO" or any(l.situacao == "aberta" for l in conf.linhas)
+
+
 def enviar_dia(con, resultados, dia: date, execucao_id: int | None = None) -> None:
     por_posto = defaultdict(list)
     for r in resultados:
@@ -119,6 +129,8 @@ def enviar_dia(con, resultados, dia: date, execucao_id: int | None = None) -> No
         posto = con.execute("SELECT * FROM posto WHERE id=?", (posto_id,)).fetchone()
         if posto is None:
             continue
+        if not precisa_avisar(con, posto, dia):
+            continue  # dia conciliado e nada a tratar: sem mensagem (o resumo semanal mostra)
         texto = texto_resumo(itens, posto, dia, con=con)
         assunto = texto.splitlines()[0]
         try:

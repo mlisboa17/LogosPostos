@@ -213,7 +213,8 @@ def valor(v) -> str:
 
 # ---------------------------------------------------------------- aprovação do Diretor
 
-def aprovar(con, posto_id: int, tipo: str, dias: list[date], usuario_id: int | None) -> int:
+def aprovar(con, posto_id: int, tipo: str, dias: list[date], usuario_id: int | None,
+            motivo: str = "Aprovado pelo Diretor: total do dia confere ({total}).") -> int:
     """Aprova os dias em que o total do sistema confere (diferença zero). Fecha as ocorrências desses dias
     como resolvidas. Dias divergentes ou sem dados são ignorados. Devolve quantos dias foram aprovados."""
     aprovados = 0
@@ -223,10 +224,10 @@ def aprovar(con, posto_id: int, tipo: str, dias: list[date], usuario_id: int | N
         if bloco is None or not bloco.aprovavel:
             continue
         banco.gravar_aprovacao(con, posto_id, tipo, dia, usuario_id, bloco.site, bloco.webposto)
-        motivo = f"Aprovado pelo Diretor: total do dia confere ({dinheiro(bloco.site)})."
+        texto = motivo.format(total=dinheiro(bloco.site))
         for (did,) in con.execute("SELECT id FROM divergencia WHERE posto_id=? AND dia=? AND fonte=? AND situacao='aberta'",
                                   (posto_id, str(dia), tipo)).fetchall():
-            banco.resolver_divergencia(con, did, "resolvida", usuario_id, motivo)
+            banco.resolver_divergencia(con, did, "resolvida", usuario_id, texto)
         aprovados += 1
     return aprovados
 

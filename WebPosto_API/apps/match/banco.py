@@ -306,10 +306,18 @@ CREATE TABLE conferencia_aprovacao (
     PRIMARY KEY (posto_id, fonte, dia));
 """
 
+# v17: aprovação automática por posto, aviso diário só com divergência e controle dos envios periódicos.
+_SCHEMA_V17 = """
+ALTER TABLE posto ADD COLUMN aprovar_auto INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE instalacao ADD COLUMN avisar_todo_dia INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE envio_periodico (
+    tipo TEXT NOT NULL, chave TEXT NOT NULL, enviado_em TEXT NOT NULL, PRIMARY KEY (tipo, chave));
+"""
+
 _MIGRACOES = [
     (1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4),
     (5, _SCHEMA_V5), (6, _SCHEMA_V6), (7, _SCHEMA_V7), (8, _SCHEMA_V8), (9, _SCHEMA_V9),
-    (10, _SCHEMA_V10), (11, _SCHEMA_V11), (12, _SCHEMA_V12), (13, _SCHEMA_V13), (14, _SCHEMA_V14), (15, _SCHEMA_V15), (16, _SCHEMA_V16),
+    (10, _SCHEMA_V10), (11, _SCHEMA_V11), (12, _SCHEMA_V12), (13, _SCHEMA_V13), (14, _SCHEMA_V14), (15, _SCHEMA_V15), (16, _SCHEMA_V16), (17, _SCHEMA_V17),
 ]
 
 
@@ -518,6 +526,21 @@ def resolver_divergencia(con, divergencia_id: int, situacao: str, usuario_id: in
     else:
         con.execute("UPDATE divergencia SET situacao=?, resolvida_por=?, resolvida_em=?, resolucao_motivo=?"
                     " WHERE id=?", (situacao, usuario_id, _agora(), motivo, divergencia_id))
+    con.commit()
+
+
+def definir_aprovar_auto(con, posto_id: int, ligado: bool) -> None:
+    con.execute("UPDATE posto SET aprovar_auto=? WHERE id=?", (int(ligado), posto_id))
+    con.commit()
+
+
+def avisar_todo_dia(con) -> bool:
+    r = con.execute("SELECT avisar_todo_dia FROM instalacao LIMIT 1").fetchone()
+    return bool(r and r[0])
+
+
+def definir_avisar_todo_dia(con, ligado: bool) -> None:
+    con.execute("UPDATE instalacao SET avisar_todo_dia=?", (int(ligado),))
     con.commit()
 
 

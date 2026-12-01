@@ -105,6 +105,22 @@ async def executar_periodo(con, posto_id: int, inicio: date, fim: date, *, visiv
         inicio, fim = fim, inicio
     fim = min(fim, ontem())
     dias = [inicio + timedelta(days=n) for n in range((fim - inicio).days + 1)][:MAX_DIAS_PERIODO]
+    return await executar_dias(con, posto_id, dias, visivel=visivel, usuario_id=usuario_id)
+
+
+def _aprovar_automatico(con, posto_ids, dia: date) -> None:
+    from apps.match import automacao
+    for pid in posto_ids:
+        try:
+            automacao.aprovar_automatico(con, pid, dia)
+        except Exception as exc:  # noqa: BLE001 - aprovação automática nunca derruba a coleta
+            logger.warning("Aprovação automática falhou posto=%s tipo=%s", pid, type(exc).__name__)
+
+
+async def executar_dias(con, posto_id: int, dias: list[date], *, visivel: bool = False,
+                        usuario_id: int | None = None) -> list:
+    """Coleta dias avulsos de um posto (ex.: os que ficaram sem coleta), em silêncio, com a trava única."""
+    dias = sorted(set(d for d in dias if d <= ontem()))[:MAX_DIAS_PERIODO]
     if not dias or not _TRAVA.acquire(blocking=False):
         return []
     posto = banco.obter_posto(con, posto_id)
@@ -165,6 +181,7 @@ async def _executar_dia(con, *, dia: date, so_falhas: bool, visivel: bool, posto
             resultados = await coletas.coletar_posto(con, posto_id, dia, visivel=visivel,
                                                      so_falhas=so_falhas,
                                                      ao_progresso=ao_progresso)
+        _aprovar_automatico(con, {r.posto_id for r in resultados}, dia)
         if avisar:
             _avisar_falhas(con, resultados, dia, so_falhas)
             if resultados:

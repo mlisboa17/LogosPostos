@@ -855,7 +855,37 @@ async def conferencia(ctx: Ctx = Depends(_ctx), posto_id: int = 0, dia: str = ""
                        atalho="", inicio=d.isoformat(), fim=d.isoformat()),
                    anterior=per.inicio - timedelta(days=1) if um_dia else None,
                    seguinte=(per.inicio + timedelta(days=1)) if um_dia and per.inicio < ontem() else None,
-                   pode_aprovar=ctx.pode(Acao.APROVAR_CONFERENCIA, posto["id"]))
+                   pode_aprovar=ctx.pode(Acao.APROVAR_CONFERENCIA, posto["id"]),
+                   aprovar_auto=bool(posto["aprovar_auto"]), avisar_todo=banco.avisar_todo_dia(ctx.con))
+
+
+@router.post("/conferencia/automacao")
+async def conferencia_automacao(posto_id: int, ctx: Ctx = Depends(_ctx_post)):
+    """Diretor liga/desliga a aprovação automática do posto e o aviso de todo dia."""
+    ctx.exigir(Acao.APROVAR_CONFERENCIA, posto_id)
+    _posto_ou_404(ctx, posto_id)
+    auto, todo = _txt(ctx.form, "aprovar_auto") == "1", _txt(ctx.form, "avisar_todo_dia") == "1"
+    banco.definir_aprovar_auto(ctx.con, posto_id, auto)
+    banco.definir_avisar_todo_dia(ctx.con, todo)
+    acesso.registrar(ctx.con, ctx.uid, "configurar", f"posto={posto_id} aprovar_auto={int(auto)} avisar_todo_dia={int(todo)}")
+    return _ir(f"/conferencia?posto_id={posto_id}")
+
+
+@router.get("/conferencia/planilha")
+async def conferencia_planilha(posto_id: int, inicio: str = "", fim: str = "", atalho: str = "",
+                               ctx: Ctx = Depends(_ctx)):
+    ctx.exigir(Acao.VER, posto_id)
+    if posto_id not in ctx.postos():
+        raise Recusado(403, SEM_ACESSO)
+    posto = _posto_ou_404(ctx, posto_id)
+    per = periodo.resolver(inicio, fim, atalho, padrao="ontem", max_dias=93, ate=ontem())
+    from apps.match import automacao
+    nome = re.sub(r"[^A-Za-z0-9]+", "", posto["apelido"] or posto["nome"]) or "posto"
+    dados = await run_in_threadpool(_com_conexao, ctx.request.app.state.con_factory,
+                                    lambda c: automacao.planilha_conferencia(c, posto_id, per.inicio, per.fim))
+    return Response(dados, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="Conferencia_{nome}_'
+                                                    f'{per.inicio:%Y%m%d}_{per.fim:%Y%m%d}.xlsx"'})
 
 
 @router.post("/conferencia/aprovar")

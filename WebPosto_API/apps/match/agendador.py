@@ -19,6 +19,7 @@ JOB_COLETA, JOB_REPESCAGEM, JOB_RECUPERACAO = "coleta", "repescagem", "recuperac
 JOB_FISCAL_CAPTURA, JOB_FISCAL_PENDENTES, JOB_FISCAL_MENSAL = "fiscal_captura", "fiscal_pendentes", "fiscal_mensal"
 JOB_FISCAL_RECUPERACAO = "fiscal_mensal_recuperacao"
 JOB_EXTRATOS, JOB_EXTRATOS_INICIO = "extratos", "extratos_inicio"
+JOB_SEMANAL, JOB_MENSAL_CONFERENCIA, JOB_PERIODICOS_INICIO = "resumo_semanal", "conferencia_mensal", "periodicos_inicio"
 HORA_ENVIO_FISCAL = 8
 _OPCOES = {"coalesce": True, "max_instances": 1, "misfire_grace_time": 3600}
 
@@ -46,12 +47,48 @@ def _rodar(con_factory, *, so_falhas: bool, limpar: bool, origem: str = "agendad
         con.close()
 
 
+def _buracos(con_factory) -> None:
+    """Depois da coleta: busca de novo, em silêncio, os dias recentes que ficaram sem coleta."""
+    from apps.match import automacao
+    con = con_factory()
+    try:
+        asyncio.run(automacao.recuperar_buracos(con, ontem()))
+    except Exception as exc:  # noqa: BLE001 - job nunca derruba o agendador
+        logger.warning("Recuperação de dias sem coleta falhou tipo=%s", type(exc).__name__)
+    finally:
+        con.close()
+
+
 def _job_coleta(con_factory) -> None:
     _rodar(con_factory, so_falhas=False, limpar=True)
+    _buracos(con_factory)
 
 
 def _job_repescagem(con_factory) -> None:
     _rodar(con_factory, so_falhas=True, limpar=False, origem="repescagem")
+    _buracos(con_factory)
+
+
+def _periodico(nome: str, funcao) -> None:
+    from apps.match import automacao  # noqa: F401 - garante o import no exe
+    try:
+        funcao()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("%s falhou tipo=%s", nome, type(exc).__name__)
+
+
+def _job_periodicos(con_factory) -> None:
+    """Resumo semanal (segunda) e planilha mensal (dia 1). Cada envio acontece uma vez só (envio_periodico)."""
+    from apps.match import automacao
+    con = con_factory()
+    try:
+        d = hoje()
+        if d.weekday() == 0:
+            _periodico("Resumo semanal", lambda: automacao.enviar_semanal(con, d))
+        if d.day <= 3:  # dia 1, ou logo depois se o computador estava desligado
+            _periodico("Planilha mensal", lambda: automacao.enviar_mensal(con, d))
+    finally:
+        con.close()
 
 
 def _job_recuperacao(con_factory) -> None:
@@ -151,6 +188,8 @@ def reagendar(sched: BackgroundScheduler, con_factory) -> None:
                   id=JOB_FISCAL_MENSAL, replace_existing=True, **_OPCOES)
     sched.add_job(_job_extratos, IntervalTrigger(seconds=60, timezone=FUSO), args=[con_factory],
                   id=JOB_EXTRATOS, replace_existing=True, **_OPCOES)
+    sched.add_job(_job_periodicos, _gatilho("08:15"), args=[con_factory], id=JOB_SEMANAL,
+                  replace_existing=True, **_OPCOES)
 
 
 def iniciar(con_factory, *, pausado: bool = False) -> BackgroundScheduler:
@@ -170,5 +209,8 @@ def iniciar(con_factory, *, pausado: bool = False) -> BackgroundScheduler:
                       id=JOB_FISCAL_RECUPERACAO, replace_existing=True, **_OPCOES)
     sched.add_job(_job_extratos, "date", run_date=datetime.now(FUSO), args=[con_factory],
                   id=JOB_EXTRATOS_INICIO, replace_existing=True, **_OPCOES)
+    if agora().hour >= 8:  # subiu depois das 08:15: confere resumo semanal e planilha mensal uma vez
+        sched.add_job(_job_periodicos, "date", run_date=datetime.now(FUSO), args=[con_factory],
+                      id=JOB_PERIODICOS_INICIO, replace_existing=True, **_OPCOES)
     sched.start(paused=pausado)
     return sched
