@@ -403,3 +403,10 @@ def test_lancamento_manual_com_hora_errada_manda_alterar_a_hora():
     assert o.acao == "alterar" and "Hora: 01:00 → 08:16" in o.correcao
     nao_manual = Casamento(transacao=_tp("80.00", 8, 16, "ELO"), cartao=_cp("80.00", 9, 0, "ELO CREDITO PAGSEGURO"), chave="nsu")
     assert sugestoes.ocorrencias(_rp(casados=(nao_manual,)), []) == []  # lançado pelo PDV: a hora é a do sistema
+
+
+
+def test_nomes_equivalentes_da_bandeira_nao_sao_erro():
+    """Doze 05/11: PagBank AMEX x webPosto AMERICAN EXPRESS é a mesma bandeira."""
+    cas = Casamento(transacao=_tp("36.00", 10, 0, "AMEX"), cartao=_cp("36.00", 10, 0, "AMERICAN EXPRESS"), chave="nsu")
+    assert sugestoes.ocorrencias(_rp(casados=(cas,)), []) == []

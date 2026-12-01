@@ -380,6 +380,7 @@ def _a_menor(c: CartaoErp, abastecimentos, janela, tolerancia) -> Ocorrencia:
 
 _BANDEIRAS = {"MASTERCARD": "MASTER", "MASTER": "MASTER", "VISA": "VISA", "ELO": "ELO", "HIPERCARD": "HIPER",
               "HIPER": "HIPER", "AMEX": "AMEX", "AMERICAN EXPRESS": "AMEX", "CABAL": "CABAL", "BACEN": "PIX", "PIX": "PIX"}
+_NOMES_BANDEIRA = {"AMEX": ("AMEX", "AMERICAN"), "MASTER": ("MASTER",), "HIPER": ("HIPER",), "PIX": ("PIX",)}
 _HORA_MANUAL = timedelta(minutes=30)  # lançamento manual com hora mais longe que isso: hora errada
 
 
@@ -390,7 +391,8 @@ def _bandeira_confere(t: TransacaoAdquirente, c: CartaoErp) -> bool | None:
     chave = _BANDEIRAS.get(t.bandeira.strip().upper())
     if chave is None:
         return None
-    return chave in (c.administradora or "").upper()
+    adm = (c.administradora or "").upper()
+    return any(nome in adm for nome in _NOMES_BANDEIRA.get(chave, (chave,)))
 
 
 def mudancas(t: TransacaoAdquirente, c: CartaoErp, *, hora_minima: timedelta = timedelta(minutes=2)) -> list[dict]:
