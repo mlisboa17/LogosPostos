@@ -18,9 +18,11 @@
   "/caixa": '<path d="M4 6h16v12H4zM4 10h16M8 14h3"/>',
   "/pagbank": '<rect x="6" y="3" width="12" height="18" rx="2"/><path d="M9 7h6M9 17h6"/>',
   "/premmia": '<path d="M3 7h18v10H3z"/><circle cx="12" cy="12" r="2.5"/><path d="M6 10v4M18 10v4"/>',
+  "/frentistas": '<circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 11l2 2 4-4"/>',
+  "/saude": '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   "/configuracoes": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M4.9 19.1 7 17m10-10 2.1-2.1"/>',
 } %}
-{% set grupos = {"/": "Operação", "/comecar": "Fiscal", "/notas": None if "/comecar" in menu|map("first")|list else "Fiscal", "/configuracoes": "Sistema"} %}
+{% set grupos = {"/": "Operação", "/comecar": "Fiscal", "/notas": None if "/comecar" in menu|map("first")|list else "Fiscal", "/saude": "Sistema", "/configuracoes": None if "/saude" in menu|map("first")|list else "Sistema"} %}
 {% if menu %}
 <aside class="lateral">
   <strong class="marca">Logos Match</strong>

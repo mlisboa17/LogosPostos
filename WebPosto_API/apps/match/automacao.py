@@ -187,8 +187,12 @@ def enviar_semanal(con, hoje: date) -> bool:
         return False
     titulo = f"Logos Match — semana de {inicio:%d/%m} a {fim:%d/%m/%Y}"
     linhas = {p["id"]: texto_semanal(con, p, inicio, fim) for p in postos}
+    from apps.match import frentistas
+    padroes = frentistas.montar(con, [p["id"] for p in postos], inicio, fim).padroes
+    extra = ([f"Padrões a conferir ({len(padroes)}):"] + [f"• {pd.frentista}: {pd.titulo}" for pd in padroes[:8]]
+             if padroes else [])
     for canal in canais:
-        texto = "\n".join([titulo] + [l for pid, l in linhas.items() if envio._atende(canal, pid)])
+        texto = "\n".join([titulo] + [l for pid, l in linhas.items() if envio._atende(canal, pid)] + extra)
         try:
             envio._despachar(canal, titulo, texto, None)
             banco.registrar_envio(con, canal["id"], fim, "ok", None)

@@ -20,6 +20,7 @@ JOB_FISCAL_CAPTURA, JOB_FISCAL_PENDENTES, JOB_FISCAL_MENSAL = "fiscal_captura", 
 JOB_FISCAL_RECUPERACAO = "fiscal_mensal_recuperacao"
 JOB_EXTRATOS, JOB_EXTRATOS_INICIO = "extratos", "extratos_inicio"
 JOB_SEMANAL, JOB_MENSAL_CONFERENCIA, JOB_PERIODICOS_INICIO = "resumo_semanal", "conferencia_mensal", "periodicos_inicio"
+JOB_BACKUP, JOB_ATUALIZACAO = "backup", "atualizacao"
 HORA_ENVIO_FISCAL = 8
 _OPCOES = {"coalesce": True, "max_instances": 1, "misfire_grace_time": 3600}
 
@@ -81,6 +82,55 @@ def _periodico(nome: str, funcao) -> None:
         logger.warning("%s falhou tipo=%s", nome, type(exc).__name__)
 
 
+def _job_backup(con_factory) -> None:
+    from apps.match import operacao
+    con = con_factory()
+    try:
+        operacao.fazer_backup(con)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Backup falhou tipo=%s", type(exc).__name__)
+    finally:
+        con.close()
+
+
+def _job_atualizacao(con_factory) -> None:
+    """De madrugada: instala a versão nova publicada na pasta de atualizações (se ligado e sem coleta rodando)."""
+    from apps.match import operacao
+    con = con_factory()
+    try:
+        if not banco_atualizar_sozinho(con) or rotina.em_andamento():
+            return
+        atu = operacao.procurar_atualizacao(con)
+        if atu is not None:
+            logger.info("Instalando a atualização %s", atu.versao)
+            operacao.instalar_atualizacao(atu)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Atualização automática falhou tipo=%s", type(exc).__name__)
+    finally:
+        con.close()
+
+
+def banco_atualizar_sozinho(con) -> bool:
+    from apps.match import banco
+    return banco.atualizar_sozinho(con)
+
+
+def _alerta_saude(con, d) -> None:
+    from apps.match import automacao, operacao
+    from apps.match.canais import envio
+    chave = d.isoformat()
+    if automacao._ja_enviado(con, "saude", chave):
+        return
+    texto = operacao.texto_alerta(operacao.montar_saude(con, d))
+    if texto:
+        for canal in con.execute("SELECT * FROM canal WHERE ativo=1 ORDER BY id").fetchall():
+            try:
+                envio._despachar(canal, texto.splitlines()[0], texto, None)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Alerta de saúde pelo canal %s falhou (%s)", canal["id"], type(exc).__name__)
+    automacao._marcar_enviado(con, "saude", chave)
+
+
 def _job_periodicos(con_factory) -> None:
     """Resumo semanal (segunda) e planilha mensal (dia 1). Cada envio acontece uma vez só (envio_periodico)."""
     from apps.match import automacao
@@ -88,6 +138,7 @@ def _job_periodicos(con_factory) -> None:
     try:
         d = hoje()
         _periodico("Lista de correções", lambda: automacao.enviar_correcoes(con, d))
+        _periodico("Alerta de saúde", lambda: _alerta_saude(con, d))
         if d.weekday() == 0:
             _periodico("Resumo semanal", lambda: automacao.enviar_semanal(con, d))
         if d.day <= 3:  # dia 1, ou logo depois se o computador estava desligado
@@ -194,6 +245,9 @@ def reagendar(sched: BackgroundScheduler, con_factory) -> None:
     sched.add_job(_job_extratos, IntervalTrigger(seconds=60, timezone=FUSO), args=[con_factory],
                   id=JOB_EXTRATOS, replace_existing=True, **_OPCOES)
     sched.add_job(_job_periodicos, _gatilho("08:15"), args=[con_factory], id=JOB_SEMANAL,
+                  replace_existing=True, **_OPCOES)
+    sched.add_job(_job_backup, _gatilho("01:30"), args=[con_factory], id=JOB_BACKUP, replace_existing=True, **_OPCOES)
+    sched.add_job(_job_atualizacao, _gatilho("03:30"), args=[con_factory], id=JOB_ATUALIZACAO,
                   replace_existing=True, **_OPCOES)
 
 

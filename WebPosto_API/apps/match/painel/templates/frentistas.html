@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% from "_periodo.html" import filtro %}
+{% block titulo %}Frentistas{% endblock %}
+{% block conteudo %}
+<div class="cabeca-pagina">
+  <div><h1>Frentistas</h1><p class="sub"><b>PERÍODO: {{ periodo.rotulo }}</b> · {{ escolhido.apelido or escolhido.nome if escolhido else "todos os postos" }} · ocorrências do Premmia e do PagBank por quem lançou ou atendeu.</p></div>
+</div>
+<div class="barra-filtros">
+  <form method="get" action="/frentistas" class="conf-topo">
+    <input type="hidden" name="inicio" value="{{ periodo.inicio.isoformat() }}"><input type="hidden" name="fim" value="{{ periodo.fim.isoformat() }}">
+    <label>Posto <select name="posto_id" onchange="this.form.submit()"><option value="0">Todos os postos</option>
+      {% for p in postos %}<option value="{{ p.id }}"{% if escolhido and p.id == escolhido.id %} selected{% endif %}>{{ p.apelido or p.nome }}</option>{% endfor %}</select></label>
+    <noscript><button type="submit">Ver</button></noscript>
+  </form>
+  {{ filtro(periodo, chips_periodo, "/frentistas", {"posto_id": escolhido.id if escolhido else ""}, ontem) }}
+</div>
+
+<div class="kpis">
+  <div class="kpi info"><span class="kpi-rotulo">Frentistas com ocorrência</span><span class="kpi-valor">{{ painel.frentistas|length }}</span><span class="kpi-detalhe">no período</span></div>
+  <div class="kpi {{ 'pendente' if painel.total else 'aprovado' }}"><span class="kpi-rotulo">Ocorrências</span><span class="kpi-valor">{{ painel.total }}</span><span class="kpi-detalhe">+ {{ painel.sem_frentista }} sem frentista identificado</span></div>
+  <div class="kpi"><span class="kpi-rotulo">Valor envolvido</span><span class="kpi-valor">{{ painel.valor|dinheiro }}</span><span class="kpi-detalhe">soma das ocorrências</span></div>
+  <div class="kpi {{ 'rejeitado' if painel.padroes else 'aprovado' }}"><span class="kpi-rotulo">Padrões a conferir</span><span class="kpi-valor">{{ painel.padroes|length }}</span><span class="kpi-detalhe">{{ painel.padroes|selectattr("gravidade", "equalto", "alto")|list|length }} de gravidade alta</span></div>
+</div>
+
+{% if painel.padroes %}
+<h2>PADRÕES A CONFERIR</h2>
+<div class="lista-ocorrencias">
+  {% for pd in painel.padroes %}
+  <article class="cartao ocorrencia {{ 'acao-excluir' if pd.gravidade == 'alto' else 'acao-analisar' }}">
+    <div class="premmia-topo"><strong>{{ pd.titulo }}</strong><span class="selo {{ 'rejeitado' if pd.gravidade == 'alto' else 'alerta' }}">{{ pd.frentista }}</span></div>
+    <p>{{ pd.detalhe }}</p>
+  </article>
+  {% endfor %}
+</div>
+<p class="dica">São sinais para conferir com o frentista e o gerente, não conclusões. As regras são simples e ficam explicadas em cada cartão.</p>
+{% endif %}
+
+<h2>POR FRENTISTA</h2>
+{% if painel.frentistas %}
+<div class="tabela rolavel"><table>
+  <thead><tr><th>Frentista</th><th>Posto</th><th class="num">Ocorrências</th><th class="num">vs. período anterior</th><th class="num">Valor</th><th class="num">A tratar</th><th>Ações sugeridas</th><th>Erros de lançamento</th></tr></thead>
+  <tbody>{% for f in painel.frentistas %}<tr>
+    <td><b>{{ f.nome }}</b></td><td>{{ f.postos|sort|join(", ") }}</td>
+    <td class="num">{{ f.ocorrencias }}</td>
+    <td class="num {{ 'texto-critico' if f.variacao > 0 else ('texto-ok' if f.variacao < 0 else '') }}">{{ "+" if f.variacao > 0 }}{{ f.variacao }}</td>
+    <td class="num">{{ f.valor|dinheiro }}</td>
+    <td class="num">{% if f.abertas %}<span class="selo pendente">{{ f.abertas }}</span>{% else %}0{% endif %}</td>
+    <td>{% for a, n in f.por_acao|dictsort(by="value", reverse=true) %}<span class="selo neutro">{{ acoes.get(a, a) }} · {{ n }}</span> {% endfor %}</td>
+    <td>{% for c, n in f.erros|dictsort(by="value", reverse=true) %}<span class="selo alerta">{{ c }} · {{ n }}</span> {% endfor %}{% if f.autorizacoes_inventadas %}<span class="selo rejeitado">autorização inventada · {{ f.autorizacoes_inventadas }}</span>{% endif %}</td>
+  </tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<p class="aviso ok">Nenhuma ocorrência com frentista identificado no período.</p>{% endif %}
+{% endblock %}

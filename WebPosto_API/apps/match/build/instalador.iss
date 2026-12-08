@@ -36,6 +36,8 @@ Name: "{userstartup}\Logos Match"; Filename: "{app}\{#Exe}"
 
 [Run]
 Filename: "{app}\{#Exe}"; Description: "Abrir o Logos Match agora"; Flags: nowait postinstall skipifsilent
+; Atualização automática (instalação silenciosa): reabre o Logos Match na versão nova.
+Filename: "{app}\{#Exe}"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [Code]
 var

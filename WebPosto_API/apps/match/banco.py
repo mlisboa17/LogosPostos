@@ -322,10 +322,15 @@ _SCHEMA_V18 = """
 UPDATE posto SET aprovar_auto = 1;
 """
 
+# v19: atualização automática (ligada por padrão).
+_SCHEMA_V19 = """
+ALTER TABLE instalacao ADD COLUMN atualizar_sozinho INTEGER NOT NULL DEFAULT 1;
+"""
+
 _MIGRACOES = [
     (1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4),
     (5, _SCHEMA_V5), (6, _SCHEMA_V6), (7, _SCHEMA_V7), (8, _SCHEMA_V8), (9, _SCHEMA_V9),
-    (10, _SCHEMA_V10), (11, _SCHEMA_V11), (12, _SCHEMA_V12), (13, _SCHEMA_V13), (14, _SCHEMA_V14), (15, _SCHEMA_V15), (16, _SCHEMA_V16), (17, _SCHEMA_V17), (18, _SCHEMA_V18),
+    (10, _SCHEMA_V10), (11, _SCHEMA_V11), (12, _SCHEMA_V12), (13, _SCHEMA_V13), (14, _SCHEMA_V14), (15, _SCHEMA_V15), (16, _SCHEMA_V16), (17, _SCHEMA_V17), (18, _SCHEMA_V18), (19, _SCHEMA_V19),
 ]
 
 
@@ -559,6 +564,16 @@ def resolver_divergencia(con, divergencia_id: int, situacao: str, usuario_id: in
 
 def definir_aprovar_auto(con, posto_id: int, ligado: bool) -> None:
     con.execute("UPDATE posto SET aprovar_auto=? WHERE id=?", (int(ligado), posto_id))
+    con.commit()
+
+
+def atualizar_sozinho(con) -> bool:
+    r = con.execute("SELECT atualizar_sozinho FROM instalacao LIMIT 1").fetchone()
+    return bool(r is None or r[0])
+
+
+def definir_atualizar_sozinho(con, ligado: bool) -> None:
+    con.execute("UPDATE instalacao SET atualizar_sozinho=?", (int(ligado),))
     con.commit()
 
 

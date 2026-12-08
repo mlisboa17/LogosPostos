@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block titulo %}Saúde do sistema{% endblock %}
+{% block conteudo %}
+{% set cor = {"ok": "aprovado", "alerta": "pendente", "erro": "rejeitado"} %}
+{% set rot = {"ok": "ok", "alerta": "atenção", "erro": "problema"} %}
+<div class="cabeca-pagina">
+  <div><h1>Saúde do sistema</h1><p class="sub">Coletas, credenciais, certificados, notas, backup e versão. Problemas também chegam pelo Telegram às 08:15.</p></div>
+  <div class="acoes-topo">
+    <form method="post" action="/saude/backup"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="secundario">Fazer backup agora</button></form>
+    {% if atualizacao %}<form method="post" action="/saude/atualizar"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Atualizar agora</button></form>{% endif %}
+  </div>
+</div>
+<div class="kpis">
+  <div class="kpi {{ cor[saude.estado] }}"><span class="kpi-rotulo">Situação geral</span><span class="kpi-valor">{{ rot[saude.estado]|capitalize }}</span><span class="kpi-detalhe">{{ saude.itens|length }} itens conferidos</span></div>
+  <div class="kpi {{ 'rejeitado' if saude.erros else 'aprovado' }}"><span class="kpi-rotulo">Problemas</span><span class="kpi-valor">{{ saude.erros|length }}</span><span class="kpi-detalhe">precisam de ação</span></div>
+  <div class="kpi {{ 'pendente' if saude.alertas else 'aprovado' }}"><span class="kpi-rotulo">Atenção</span><span class="kpi-valor">{{ saude.alertas|length }}</span><span class="kpi-detalhe">para acompanhar</span></div>
+</div>
+{% for grupo, itens in grupos_saude.items() %}
+<h2>{{ grupo }}</h2>
+<div class="tabela"><table>
+  <thead><tr><th>Item</th><th>Situação</th>{% if grupo == "Coletas" %}<th>Últimos 7 dias</th>{% endif %}<th>Detalhe</th></tr></thead>
+  <tbody>{% for i in itens %}<tr><td><b>{{ i.nome }}</b></td><td><span class="selo {{ cor[i.estado] }}">{{ rot[i.estado] }}</span></td>
+    {% if grupo == "Coletas" %}<td class="dias-saude">{% for d, e in i.dias %}<span class="dia-saude {{ e }}" title="{{ d.strftime('%d/%m') }}: {{ e }}">{{ d.strftime('%d') }}</span>{% endfor %}</td>{% endif %}
+    <td>{{ i.detalhe }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% endfor %}
+<details class="cartao"><summary><b>Atualização automática</b>{% if atualizar_sozinho %} · ligada{% endif %}</summary>
+  <form method="post" action="/saude/config"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="caixa"><input type="checkbox" name="atualizar_sozinho" value="1"{% if atualizar_sozinho %} checked{% endif %}> Instalar sozinho, às 03:30, a versão nova publicada na pasta da rede (só com o SHA-256 conferido)</label>
+    <button type="submit" class="secundario">Salvar</button></form>
+  <p class="dica">Backup: todo dia às 01:30, na pasta da rede (ou nesta máquina), 14 dias guardados. Para restaurar: feche o Logos Match e rode <code>LogosMatchCLI.exe --restaurar-backup "arquivo.db"</code>.</p>
+</details>
+{% endblock %}

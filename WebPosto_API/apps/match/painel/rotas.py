@@ -305,7 +305,11 @@ def _menu(ctx: Ctx) -> list[tuple[str, str]]:
         itens.append(("/comecar", "Buscar notas"))
     if ctx.pode(Acao.VER_FISCAL):
         itens.append(("/notas", "Notas fiscais"))
-    itens.insert(1, ("/conferencia", "Conferência"))  # Premmia, PagBank e Coletas ficam nas abas da Conferência
+    itens.insert(1, ("/conferencia", "Conferência"))
+    if ctx.pode(Acao.VER):
+        itens.insert(2, ("/frentistas", "Frentistas"))  # Premmia, PagBank e Coletas ficam nas abas da Conferência
+    if ctx.pode(Acao.CONFIGURAR):
+        itens.append(("/saude", "Saúde do sistema"))
     if _itens_configuracao(ctx):
         itens.append(("/configuracoes", "Configurações"))
     return itens
@@ -918,6 +922,75 @@ async def conferencia_ocorrencia(divergencia_id: int, ctx: Ctx = Depends(_ctx)):
     det = conferencia_dia.detalhe(ctx.con, divergencia_id)
     return _pagina(ctx, "conferencia_detalhe.html", det=det, posto_id=d["posto_id"],
                    pode_resolver=ctx.pode(Acao.COLETAR, d["posto_id"]))
+
+
+@router.get("/frentistas")
+async def frentistas_tela(ctx: Ctx = Depends(_ctx), posto_id: int = 0, inicio: str = "", fim: str = "", atalho: str = ""):
+    """Ocorrências por frentista no período e padrões que merecem conferência."""
+    ctx.exigir(Acao.VER)
+    from apps.match import frentistas
+    visiveis = [p for p in (banco.obter_posto(ctx.con, i) for i in ctx.postos()) if p is not None and p["ativo"]]
+    escolhido = next((p for p in visiveis if p["id"] == posto_id), None)
+    ids = [escolhido["id"]] if escolhido else [p["id"] for p in visiveis]
+    per = periodo.resolver(inicio, fim, atalho, padrao="mes", max_dias=93, ate=ontem())
+
+    def link(**troca) -> str:
+        base = {"posto_id": escolhido["id"] if escolhido else "", "atalho": per.atalho, "inicio": per.inicio.isoformat(),
+                "fim": per.fim.isoformat()}
+        base.update(troca)
+        return "/frentistas?" + urlencode({k: v for k, v in base.items() if v not in ("", None)})
+
+    painel = frentistas.montar(ctx.con, ids, per.inicio, per.fim)
+    return _pagina(ctx, "frentistas.html", painel=painel, postos=visiveis, escolhido=escolhido, periodo=per,
+                   ontem=ontem(), acoes=sugestoes.ACOES,
+                   chips_periodo=periodo.chips(per, link, tuple(a for a in periodo.ATALHOS if a[0] != "hoje")))
+
+
+@router.get("/saude")
+async def saude(ctx: Ctx = Depends(_ctx), ok: str = ""):
+    """Coletas dos últimos 7 dias, credenciais, certificados, notas, backup e versão, num lugar só."""
+    ctx.exigir(Acao.CONFIGURAR)
+    from apps.match import operacao
+    s = await run_in_threadpool(_com_conexao, ctx.request.app.state.con_factory, operacao.montar_saude)
+    grupos: dict[str, list] = {}
+    for i in s.itens:
+        grupos.setdefault(i.grupo, []).append(i)
+    atu = next((i for i in s.itens if i.grupo == "Versão" and i.estado == "alerta"), None)
+    mensagens = {"backup": "Backup feito agora.", "atualizar": "Atualização iniciada: o Logos Match vai fechar e abrir na versão nova.",
+                 "config": "Salvo."}
+    return _pagina(ctx, "saude.html", saude=s, grupos_saude=grupos, atualizacao=atu, atualizar_sozinho=banco.atualizar_sozinho(ctx.con),
+                   mensagem=mensagens.get(ok))
+
+
+@router.post("/saude/backup")
+async def saude_backup(ctx: Ctx = Depends(_ctx_post)):
+    ctx.exigir(Acao.CONFIGURAR)
+    from apps.match import operacao
+    await run_in_threadpool(_com_conexao, ctx.request.app.state.con_factory, operacao.fazer_backup)
+    acesso.registrar(ctx.con, ctx.uid, "backup", "manual")
+    return _ir("/saude?ok=backup")
+
+
+@router.post("/saude/atualizar")
+async def saude_atualizar(ctx: Ctx = Depends(_ctx_post)):
+    ctx.exigir(Acao.CONFIGURAR)
+    from apps.match import operacao
+    atu = operacao.procurar_atualizacao(ctx.con)
+    if atu is None:
+        raise Recusado(400, "Não há versão nova conferida na pasta de atualizações.")
+    if rotina.em_andamento():
+        raise Recusado(400, "Há uma coleta em andamento. Tente de novo quando ela terminar.")
+    acesso.registrar(ctx.con, ctx.uid, "atualizar", f"versao={atu.versao}")
+    operacao.instalar_atualizacao(atu)
+    return _ir("/saude?ok=atualizar")
+
+
+@router.post("/saude/config")
+async def saude_config(ctx: Ctx = Depends(_ctx_post)):
+    ctx.exigir(Acao.CONFIGURAR)
+    banco.definir_atualizar_sozinho(ctx.con, _txt(ctx.form, "atualizar_sozinho") == "1")
+    acesso.registrar(ctx.con, ctx.uid, "configurar", f"atualizar_sozinho={_txt(ctx.form, 'atualizar_sozinho') == '1'}")
+    return _ir("/saude?ok=config")
 
 
 @router.get("/premmia/planilha/{posto_id}")

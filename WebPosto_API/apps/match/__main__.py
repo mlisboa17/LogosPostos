@@ -239,6 +239,27 @@ def redefinir_admin() -> int:
     return 0
 
 
+def restaurar_backup(caminho: str) -> int:
+    """Com o Logos Match fechado: troca o banco pelo backup (guarda o atual ao lado)."""
+    from pathlib import Path
+
+    from apps.match import operacao
+    if not instancia_unica():
+        print("Feche o Logos Match (ícone perto do relógio > Sair) e rode de novo.")
+        return 1
+    arquivo = Path(caminho.strip('"'))
+    if not arquivo.is_file():
+        print(f"Não achei o arquivo {arquivo}.")
+        return 1
+    try:
+        guardado = operacao.restaurar_backup(arquivo, caminhos.raiz() / "logosmatch.db")
+    except ValueError as exc:
+        print(str(exc))
+        return 1
+    print(f"Banco restaurado. O banco anterior foi guardado em {guardado}.")
+    return 0
+
+
 def importar_env(caminho: str) -> int:
     """Copia as credenciais do Premmia e as chaves do webPosto de um .env do LOGOS. Nunca mostra os valores."""
     from pathlib import Path
@@ -317,6 +338,8 @@ def _argumentos(argv: list[str]) -> argparse.Namespace:
                    help="remove da pasta da rede os postos desta instalação e sai")
     p.add_argument("--redefinir-admin", action="store_true",
                    help="define uma nova senha para o administrador e sai")
+    p.add_argument("--restaurar-backup", metavar="ARQUIVO",
+                   help="com o Logos Match fechado, troca o banco pelo backup e sai")
     p.add_argument("--importar-env", metavar="ARQUIVO",
                    help="copia usuário/senha do Premmia e chaves do webPosto de um .env do LOGOS e sai")
     return p.parse_args(argv)
@@ -334,6 +357,8 @@ def main(argv: list[str] | None = None) -> int:
         return redefinir_admin()
     if args.importar_env:
         return importar_env(args.importar_env)
+    if args.restaurar_backup:
+        return restaurar_backup(args.restaurar_backup)
     os.environ.setdefault("LOGOS_NAVEGADOR_CANAL", "msedge")
     if not instancia_unica():
         _abrir_instancia_viva()
