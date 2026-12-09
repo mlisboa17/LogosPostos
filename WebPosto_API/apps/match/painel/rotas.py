@@ -979,10 +979,12 @@ async def auditoria_semana_tela(ctx: Ctx = Depends(_ctx), posto_id: int = 0, ini
                       "erros": sum(v["estado"] == "erro" for v in r.dados["verificacoes"]) if r else None})
     registro = aud.ler(ctx.con, posto["id"], ini) if posto else None
     mensagens = {"gerada": "Auditoria da semana atualizada com os dados do webPosto.", "aprovada": "Semana aprovada.",
-                 "socios": "Palavras dos sócios salvas. Clique em Atualizar para reclassificar as despesas."}
+                 "socios": "Palavras dos sócios salvas. Clique em Atualizar para reclassificar as despesas.",
+                 "limite": "Limite salvo. Clique em Atualizar para reconferir a semana."}
     return _pagina(ctx, "auditoria_semana.html", postos=postos, posto=posto, inicio=ini, fim=fim, semanas=semanas,
                    visao=visao, registro=registro, d=registro.dados if registro else None,
-                   socios=", ".join(aud.palavras_socios(ctx.con)), pode_aprovar=ctx.pode(Acao.APROVAR_CONFERENCIA),
+                   socios=", ".join(aud.palavras_socios(ctx.con)),
+                   limite_pct=f"{aud.limite_despesas(ctx.con) * 100:.1f}", pode_aprovar=ctx.pode(Acao.APROVAR_CONFERENCIA),
                    pode_configurar=ctx.pode(Acao.CONFIGURAR), ainda_aberta=fim >= date.today(),
                    mensagem=mensagens.get(ok))
 
@@ -1016,6 +1018,21 @@ async def auditoria_semana_aprovar(ctx: Ctx = Depends(_ctx_post)):
     aud.aprovar(ctx.con, posto_id, ini, ctx.uid, _txt(ctx.form, "observacao"))
     acesso.registrar(ctx.con, ctx.uid, "aprovar_semana", f"posto={posto_id} inicio={ini}")
     return _ir(f"/auditoria-semana?posto_id={posto_id}&inicio={ini.isoformat()}&ok=aprovada")
+
+
+@router.post("/auditoria-semana/limite")
+async def auditoria_semana_limite(ctx: Ctx = Depends(_ctx_post)):
+    ctx.exigir(Acao.CONFIGURAR)
+    try:
+        pct = Decimal(_txt(ctx.form, "limite").replace(",", "."))
+    except ArithmeticError:
+        raise Recusado(400, "Informe o limite em %, por exemplo 1 ou 0,8.")
+    if not Decimal("0.1") <= pct <= Decimal("10"):
+        raise Recusado(400, "O limite precisa ficar entre 0,1% e 10%.")
+    ctx.con.execute("UPDATE instalacao SET limite_despesas=?", (str(pct / 100),))
+    ctx.con.commit()
+    acesso.registrar(ctx.con, ctx.uid, "configurar", f"limite_despesas={pct}%")
+    return _ir(f"/auditoria-semana?posto_id={_txt(ctx.form, 'posto_id')}&inicio={_txt(ctx.form, 'inicio')}&ok=limite")
 
 
 @router.post("/auditoria-semana/socios")

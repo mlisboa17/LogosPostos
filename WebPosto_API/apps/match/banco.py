@@ -335,6 +335,7 @@ CREATE TABLE auditoria_semana (
     aprovado_por INTEGER REFERENCES usuario(id), aprovado_em TEXT, observacao TEXT,
     UNIQUE (posto_id, inicio));
 ALTER TABLE instalacao ADD COLUMN palavras_socios TEXT;
+ALTER TABLE instalacao ADD COLUMN limite_despesas TEXT;
 """
 
 _MIGRACOES = [

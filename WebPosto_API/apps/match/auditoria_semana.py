@@ -18,7 +18,9 @@ from decimal import Decimal
 from apps.match import banco
 
 SOCIOS_PADRAO = "DONA ELIANE, MARCIO, MOISES, PROLABORE, SOCIO"
-LIMITE_DESPESAS = Decimal("0.05")    # despesas do caixa acima de 5% das vendas
+LIMITE_DESPESAS = Decimal("0.01")    # despesas do caixa, sem as dos sócios, acima de 1% das vendas (ajustável)
+ACIMA_DO_HISTORICO = Decimal("1.3")   # 30% acima da média das últimas semanas do mesmo posto
+SEMANAS_HISTORICO = 8
 LIMITE_VALES = Decimal("0.10")       # vales acima de 10% das vendas do frentista
 LIMITE_QUEBRA = Decimal("10")
 GRUPOS_DESPESA = ("Sócios", "Veículos e combustível de funcionários", "Sem categoria", "Operacionais")
@@ -38,6 +40,25 @@ def palavras_socios(con) -> list[str]:
     r = con.execute("SELECT palavras_socios FROM instalacao LIMIT 1").fetchone()
     texto = (r[0] if r and r[0] is not None else SOCIOS_PADRAO)
     return [p.strip().upper() for p in texto.split(",") if p.strip()]
+
+
+def limite_despesas(con) -> Decimal:
+    r = con.execute("SELECT limite_despesas FROM instalacao LIMIT 1").fetchone()
+    try:
+        return Decimal(r[0]) if r and r[0] else LIMITE_DESPESAS
+    except ArithmeticError:
+        return LIMITE_DESPESAS
+
+
+def _pct_operacional_anteriores(con, posto_id: int, inicio: date) -> list[Decimal]:
+    linhas = con.execute("SELECT dados_json FROM auditoria_semana WHERE posto_id=? AND inicio<? ORDER BY inicio DESC LIMIT ?",
+                         (posto_id, inicio.isoformat(), SEMANAS_HISTORICO)).fetchall()
+    saida = []
+    for r in linhas:
+        dados = json.loads(r[0], parse_float=Decimal)
+        if "pct_sem_socios" in dados.get("despesas", {}):
+            saida.append(Decimal(dados["despesas"]["pct_sem_socios"]))
+    return saida
 
 
 def grupo_despesa(plano: str | None, descricao: str | None, socios: list[str]) -> str:
@@ -68,7 +89,8 @@ async def _coletar(empresa_codigo: int, inicio: date, fim: date):
     return resultado, abastecimentos, nomes
 
 
-def montar(resultado, abastecimentos, nomes: dict[int, str], socios: list[str]) -> dict:
+def montar(resultado, abastecimentos, nomes: dict[int, str], socios: list[str], limite: Decimal = LIMITE_DESPESAS,
+           historico: list[Decimal] | None = None) -> dict:
     """A semana em números e verificações, pronta para guardar em JSON."""
     def quem(codigo) -> str:
         return f"{nomes.get(codigo, 'funcionário')} ({codigo})" if codigo is not None else "não identificado"
@@ -128,6 +150,10 @@ def montar(resultado, abastecimentos, nomes: dict[int, str], socios: list[str]) 
             {"dia": c.data.isoformat(), "plano": d.plano_conta_nome or "—", "descricao": d.descricao or "—",
              "valor": d.valor, "operador": quem(c.funcionario_codigo)})
     total_despesas = sum((d.valor for d, _ in despesas.values()), Decimal(0))
+    total_socios = sum((x["valor"] for x in grupos["Sócios"]), Decimal(0))
+    sem_socios = total_despesas - total_socios
+    pct_sem = sem_socios / vendas if vendas else Decimal(0)
+    media = (sum(historico, Decimal(0)) / len(historico)) if historico else None
 
     dinheiro = modal.get("Dinheiro", [Decimal(0)] * 3)
     total_sangrias = sum((s.valor for s in sangrias.values()), Decimal(0))
@@ -143,8 +169,13 @@ def montar(resultado, abastecimentos, nomes: dict[int, str], socios: list[str]) 
         _verif("Quebra de caixa (todas as modalidades)", all(abs(c["quebra"]) <= LIMITE_QUEBRA for c in caixas),
                f"Quebra da semana {_brl(sum((c['quebra'] for c in caixas), Decimal(0)))}; "
                f"{sum(abs(c['quebra']) > LIMITE_QUEBRA for c in caixas)} caixa(s) acima de {_brl(LIMITE_QUEBRA)}."),
-        _verif("Despesas do caixa até 5% das vendas", not vendas or total_despesas / vendas <= LIMITE_DESPESAS,
-               f"{_brl(total_despesas)} = {_pct(total_despesas / vendas if vendas else 0)} das vendas."),
+        _verif(f"Despesas do caixa (sem sócios) até {_pct(limite)} das vendas", pct_sem <= limite,
+               f"{_brl(sem_socios)} = {_pct(pct_sem)} das vendas. Sócios à parte: {_brl(total_socios)}"
+               f" ({_pct(total_socios / vendas if vendas else 0)})."),
+        _verif("Despesas dentro do padrão do posto", media is None or pct_sem <= media * ACIMA_DO_HISTORICO,
+               f"Ainda sem histórico (precisa de semanas anteriores geradas)." if media is None else
+               f"{_pct(pct_sem)} nesta semana; média das últimas {len(historico)} semana(s): {_pct(media)}.",
+               grave=False),
         _verif("Despesas sem categoria", not grupos["Sem categoria"],
                f"{len(grupos['Sem categoria'])} despesa(s) sem plano de contas."),
         _verif("Vales até 10% das vendas do frentista", not any(f["alerta_vale"] for f in frentistas),
@@ -162,6 +193,8 @@ def montar(resultado, abastecimentos, nomes: dict[int, str], socios: list[str]) 
                      "por_dia": [{"dia": d, **v} for d, v in sorted(por_dia.items())]},
         "caixas": caixas, "alertas": alertas, "frentistas": frentistas,
         "despesas": {"total": total_despesas, "pct": total_despesas / vendas if vendas else Decimal(0),
+                     "sem_socios": sem_socios, "pct_sem_socios": pct_sem, "socios": total_socios, "limite": limite,
+                     "media_historica": media,
                      "grupos": [{"nome": g, "total": sum((x["valor"] for x in grupos[g]), Decimal(0)),
                                  "itens": sorted(grupos[g], key=lambda x: (x["plano"], x["dia"]))} for g in GRUPOS_DESPESA]},
         "vales": {"vale": sum((f["vale"] for f in frentistas), Decimal(0)),
@@ -194,7 +227,8 @@ def _json(dados: dict) -> str:
 def gerar(con, posto, inicio: date, fim: date) -> dict:
     """Consulta o webPosto e guarda a foto da semana (mantém aprovação e observação já feitas)."""
     resultado, abastecimentos, nomes = asyncio.run(_coletar(posto["empresa_codigo_webposto"], inicio, fim))
-    dados = montar(resultado, abastecimentos, nomes, palavras_socios(con))
+    dados = montar(resultado, abastecimentos, nomes, palavras_socios(con), limite_despesas(con),
+                   _pct_operacional_anteriores(con, posto["id"], inicio))
     con.execute(
         "INSERT INTO auditoria_semana(posto_id, inicio, fim, dados_json, gerado_em) VALUES (?,?,?,?,?)"
         " ON CONFLICT(posto_id, inicio) DO UPDATE SET fim=excluded.fim, dados_json=excluded.dados_json,"
@@ -232,7 +266,8 @@ def texto_telegram(posto, inicio: date, fim: date, dados: dict) -> str:
     nome = posto["apelido"] or posto["nome"]
     simbolo = {"ok": "✅", "alerta": "⚠️", "erro": "❌"}
     linhas = [f"Auditoria da semana — {nome} — {inicio:%d/%m} a {fim:%d/%m/%Y}",
-              f"Vendas {_brl(dados['vendas'])} · despesas {_brl(dados['despesas']['total'])} ({_pct(dados['despesas']['pct'])})"
+              f"Vendas {_brl(dados['vendas'])} · despesas sem sócios {_brl(dados['despesas']['sem_socios'])}"
+              f" ({_pct(dados['despesas']['pct_sem_socios'])})"
               f" · vales {_brl(dados['vales']['vale'])}"]
     linhas += [f"{simbolo[v['estado']]} {v['nome']}" + ("" if v["estado"] == "ok" else f": {v['detalhe']}")
                for v in dados["verificacoes"]]

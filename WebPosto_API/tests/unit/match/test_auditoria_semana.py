@@ -1,5 +1,6 @@
 import re
 from datetime import date
+from decimal import Decimal
 from decimal import Decimal as D
 from types import SimpleNamespace as N
 
@@ -70,7 +71,8 @@ def test_monta_checklist_frentistas_e_despesas():
     verif = {v["nome"]: v["estado"] for v in d["verificacoes"]}
     assert verif["Caixas consolidados"] == "erro"
     assert verif["Dinheiro apurado × sangrias"] == "erro"           # esperado 1.800, sangrias 1.770
-    assert verif["Despesas do caixa até 5% das vendas"] == "erro"   # 407 / 8.000 = 5,1%
+    assert verif["Despesas do caixa (sem sócios) até 1,0% das vendas"] == "erro"  # 207 / 8.000 = 2,6% (sócios 200 à parte)
+    assert verif["Despesas dentro do padrão do posto"] == "ok"  # sem histórico ainda
     assert verif["Despesas sem categoria"] == "erro"
     assert verif["Vales até 10% das vendas do frentista"] == "erro"  # HENRIQUE 300/2.000 = 15%
     assert verif["Sangrias alteradas depois de lançadas"] == "alerta"
@@ -121,3 +123,12 @@ def test_tela_gera_aprova_e_telegram(fab, con, monkeypatch):
     assert aud.enviar_semana(con, date(2026, 12, 7)) and not aud.enviar_semana(con, date(2026, 12, 7))
     assert "Auditoria da semana — Casa Caiada — 30/11 a 06/12/2026" in enviados[0] and "Despesas dos sócios" in enviados[0]
     assert aud.ler(con, pid, INI).aprovado_por == "Diretor"  # regerar mantém a aprovação
+
+
+def test_limite_sem_socios_e_historico_do_posto():
+    sem = aud.montar(*_semana(), ["ELIANE"], limite=Decimal("0.03"), historico=[Decimal("0.01"), Decimal("0.012")])
+    verif = {v["nome"]: v for v in sem["verificacoes"]}
+    assert verif["Despesas do caixa (sem sócios) até 3,0% das vendas"]["estado"] == "ok"   # 2,6% < 3%
+    assert "Sócios à parte: R$ 200,00" in verif["Despesas do caixa (sem sócios) até 3,0% das vendas"]["detalhe"]
+    assert verif["Despesas dentro do padrão do posto"]["estado"] == "alerta"              # 2,6% > 1,1% × 1,3
+    assert sem["despesas"]["sem_socios"] == Decimal("207")

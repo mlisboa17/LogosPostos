@@ -42,7 +42,9 @@
 <div class="kpis">
   <div class="kpi info"><span class="kpi-rotulo">Vendas (abastecimentos)</span><span class="kpi-valor">{{ d.vendas|dinheiro }}</span><span class="kpi-detalhe">{{ d.abastecimentos }} abastecimentos</span></div>
   <div class="kpi {{ 'rejeitado' if (d.dinheiro.sangrias - d.dinheiro.apurado)|abs > 10 else 'aprovado' }}"><span class="kpi-rotulo">Dinheiro esperado × sangrias</span><span class="kpi-valor">{{ (d.dinheiro.sangrias - d.dinheiro.apurado)|dinheiro }}</span><span class="kpi-detalhe">{{ d.dinheiro.apurado|dinheiro }} × {{ d.dinheiro.sangrias|dinheiro }}</span></div>
-  <div class="kpi {{ 'rejeitado' if d.despesas.pct > 0.05 else 'aprovado' }}"><span class="kpi-rotulo">Despesas do caixa</span><span class="kpi-valor">{{ d.despesas.total|dinheiro }}</span><span class="kpi-detalhe">{{ "%.1f"|format(d.despesas.pct * 100) }}% das vendas (limite 5%)</span></div>
+  {% set lim = d.despesas.limite if d.despesas.limite is defined else 0.01 %}
+  {% set pct_sem = d.despesas.pct_sem_socios if d.despesas.pct_sem_socios is defined else d.despesas.pct %}
+  <div class="kpi {{ 'rejeitado' if pct_sem > lim else 'aprovado' }}"><span class="kpi-rotulo">Despesas do caixa (sem sócios)</span><span class="kpi-valor">{{ (d.despesas.sem_socios if d.despesas.sem_socios is defined else d.despesas.total)|dinheiro }}</span><span class="kpi-detalhe">{{ "%.1f"|format(pct_sem * 100) }}% das vendas (limite {{ "%.1f"|format(lim * 100) }}%){% if d.despesas.socios %} · sócios {{ d.despesas.socios|dinheiro }}{% endif %}</span></div>
   <div class="kpi"><span class="kpi-rotulo">Vales de funcionários</span><span class="kpi-valor">{{ d.vales.vale|dinheiro }}</span><span class="kpi-detalhe">falta {{ d.vales.falta|dinheiro }} · sobra {{ d.vales.sobra|dinheiro }}</span></div>
   <div class="kpi {{ 'rejeitado' if erros else 'aprovado' }}"><span class="kpi-rotulo">Verificações</span><span class="kpi-valor">{{ d.verificacoes|length - erros|length }}/{{ d.verificacoes|length }}</span><span class="kpi-detalhe">conferem</span></div>
 </div>
@@ -100,7 +102,11 @@
   </table></div>
 </details>
 {% endfor %}
-{% if pode_configurar %}<details class="nao-imprimir"><summary class="dica">Quem são os sócios? ({{ socios }})</summary>
+{% if pode_configurar %}<details class="nao-imprimir"><summary class="dica">Limite das despesas: {{ limite_pct }}% das vendas, sem as dos sócios</summary>
+  <form method="post" action="/auditoria-semana/limite" class="linha-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="posto_id" value="{{ posto.id }}"><input type="hidden" name="inicio" value="{{ inicio.isoformat() }}">
+    <input type="number" name="limite" value="{{ limite_pct }}" min="0.1" max="10" step="0.1" style="width:6em"> % <button type="submit" class="secundario">Salvar</button>
+    <p class="dica">Além do limite, o Match avisa quando a semana fica mais de 30% acima da média das últimas 8 semanas do mesmo posto.</p></form></details>
+<details class="nao-imprimir"><summary class="dica">Quem são os sócios? ({{ socios }})</summary>
   <form method="post" action="/auditoria-semana/socios" class="linha-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="posto_id" value="{{ posto.id }}"><input type="hidden" name="inicio" value="{{ inicio.isoformat() }}">
     <input type="text" name="palavras" value="{{ socios }}" size="60"> <button type="submit" class="secundario">Salvar</button>
     <p class="dica">Palavras separadas por vírgula. A despesa cujo plano de contas ou descrição tiver uma delas entra em "Sócios".</p></form></details>{% endif %}
