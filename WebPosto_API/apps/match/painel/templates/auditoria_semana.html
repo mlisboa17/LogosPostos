@@ -92,6 +92,33 @@
   </tr>{% endfor %}</tbody>
 </table></div>
 
+<h2>TANQUES E NOTAS FISCAIS</h2>
+{% set est = d.estoque if d.estoque is defined else None %}
+{% if not est %}<p class="dica">Clique em Atualizar para incluir tanques e notas fiscais.</p>
+{% elif est.erro %}<p class="aviso">{{ est.erro }}</p>
+{% else %}
+<div class="tabela"><table>
+  <thead><tr><th>Produto</th><th class="num">Abertura (L)</th><th class="num">Entradas (L)</th><th class="num">Vendido (L)</th><th class="num">Sistema no fim (L)</th><th class="num">Medido no fim (L)</th><th class="num">Perda/sobra (L)</th><th class="num">% do vendido</th></tr></thead>
+  <tbody>{% for x in est.tanques %}<tr><td><b>{{ x.produto }}</b></td><td class="num">{{ "{:,.1f}".format(x.abertura).replace(",", "X").replace(".", ",").replace("X", ".") }}</td>
+    <td class="num">{{ "{:,.1f}".format(x.entradas).replace(",", "X").replace(".", ",").replace("X", ".") }}</td><td class="num">{{ "{:,.1f}".format(x.saidas).replace(",", "X").replace(".", ",").replace("X", ".") }}</td>
+    <td class="num">{{ "{:,.1f}".format(x.escritural).replace(",", "X").replace(".", ",").replace("X", ".") }}</td><td class="num">{{ "{:,.1f}".format(x.medido).replace(",", "X").replace(".", ",").replace("X", ".") }}</td>
+    <td class="num {{ 'texto-critico' if x.fora else '' }}">{{ "{:+.2f}".format(x.perda_sobra).replace(".", ",") }}</td>
+    <td class="num">{% if x.fora %}<span class="selo rejeitado">{{ "%.2f"|format(x.pct * 100) }}%</span>{% else %}{{ "%.2f"|format(x.pct * 100) }}%{% endif %}</td></tr>{% endfor %}</tbody>
+</table></div>
+<p class="dica">Dados do LMC (fechamento do dia). O "saldo de tanque" da Prestação de Contas é tirado no momento do fechamento do caixa e pode mostrar diferenças que não existem no LMC.</p>
+{% if est.notas_sem_entrada %}
+<details class="cartao" open><summary><b>NF-e emitidas contra o CNPJ sem entrada no webPosto</b> · últimos {{ est.dias_notas }} dias · {{ est.notas_sem_entrada|length }} nota(s)</summary>
+  <div class="tabela"><table>
+    <thead><tr><th>Emissão</th><th>Tipo</th><th>Fornecedor</th><th>Manifestada</th><th class="num">Valor</th></tr></thead>
+    <tbody>{% for n in est.notas_sem_entrada %}<tr><td>{{ n.emissao|data }}</td>
+      <td>{% if n.tipo == "Combustível" %}<span class="selo rejeitado">Combustível</span>{% else %}{{ n.tipo }}{% endif %}</td>
+      <td>{{ n.fornecedor }}<br><span class="dica">{{ n.cnpj|cnpj }}</span></td><td>{{ "sim" if n.manifestada else "não" }}</td><td class="num">{{ n.valor|dinheiro }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="dica">Comparado com as notas de entrada deste posto e das empresas ligadas a ele. Notas de produtos podem ter entrado na loja (Linx).</p>
+</details>
+{% else %}<p class="aviso ok">Todas as NF-e dos últimos {{ est.dias_notas }} dias deram entrada no webPosto.</p>{% endif %}
+{% endif %}
+
 <h2>DESPESAS DO CAIXA</h2>
 {% for g in d.despesas.grupos if g.itens %}
 <details class="cartao"{% if g.nome != "Operacionais" %} open{% endif %}>

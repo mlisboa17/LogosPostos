@@ -100,6 +100,10 @@ def test_tela_gera_aprova_e_telegram(fab, con, monkeypatch):
         assert (cod, i, f) == (5555, INI, FIM)
         return _semana()
     monkeypatch.setattr(aud, "_coletar", falso)
+
+    async def estoque_falso(cod, i, f):
+        return _estoque()
+    monkeypatch.setattr(aud, "_coletar_estoque", estoque_falso)
     cli = TestClient(criar_app(fab), base_url="http://127.0.0.1", follow_redirects=False)
     tok = re.search(r'name="csrf" value="([^"]+)"', cli.get("/entrar").text).group(1)
     cli.post("/entrar", data={"login": "admin", "senha": SENHA, "csrf": tok})
@@ -110,7 +114,8 @@ def test_tela_gera_aprova_e_telegram(fab, con, monkeypatch):
     assert r.headers["location"].endswith("ok=gerada")
     html = cli.get(f"/auditoria-semana?posto_id={pid}&inicio=2026-11-30").text
     for trecho in ("CHECKLIST DA SEMANA", "Caixas consolidados", "não confere", "HENRIQUE (7)", "Sócios",
-                   "DESPESAS DONA ELIANE", "PIX / Transferência" if False else "Dinheiro", "Aprovar a semana"):
+                   "DESPESAS DONA ELIANE", "TANQUES E NOTAS FISCAIS", "GASOLINA COMUM", "DISTRIBUIDORA",
+                   "Aprovar a semana"):
         assert trecho in html, trecho
     cli.post("/auditoria-semana/aprovar", data={"csrf": csrf, "posto_id": pid, "inicio": "2026-11-30",
                                                  "observacao": "Caixas 05 e 06 consolidados na segunda."})
@@ -132,3 +137,29 @@ def test_limite_sem_socios_e_historico_do_posto():
     assert "Sócios à parte: R$ 200,00" in verif["Despesas do caixa (sem sócios) até 3,0% das vendas"]["detalhe"]
     assert verif["Despesas dentro do padrão do posto"]["estado"] == "alerta"              # 2,6% > 1,1% × 1,3
     assert sem["despesas"]["sem_socios"] == Decimal("207")
+
+
+def _estoque():
+    lmc = [{"lmcCodigo": n, "produtoLmcCodigo": 1, "produtoCodigo": [77], "lmcTanque": [{"tanqueCodigo": 9}], "dataMovimento": f"2026-12-0{n}", "abertura": 8000 - n * 1000,
+            "entrada": 0, "saida": 1000, "perdaSobra": -10 if n == 2 else 0, "escritural": 7000 - n * 1000,
+            "fechamento": 7000 - n * 1000} for n in range(1, 4)]
+    return {"lmc": lmc + lmc[:1], "tanques": [{"produtoCodigo": 77, "nome": "GASOLINA COMUM", "tanqueCodigo": 9}],
+            "manifestacoes": [{"chaveDocumento": "A", "tipoProduto": "Combustível", "valor": 19137.15, "dataEmissao": "2026-12-01",
+                               "razaoSocialFornecedor": "DISTRIBUIDORA", "cnpjFornecedor": "1" * 14, "situacaoManifestacao": 1},
+                              {"chaveDocumento": "B", "tipoProduto": "Produto", "valor": 75.0, "dataEmissao": "2026-11-17",
+                               "razaoSocialFornecedor": "BEBIDAS", "cnpjFornecedor": "2" * 14, "situacaoManifestacao": 0},
+                              {"chaveDocumento": "C", "tipoProduto": "Combustível", "valor": 5.0, "dataEmissao": "2026-11-20"}],
+            "chaves_entrada": {"C"}}
+
+
+def test_estoque_tanque_e_notas_sem_entrada():
+    e = aud.montar_estoque(_estoque())
+    t = e["tanques"][0]
+    assert t["produto"] == "GASOLINA COMUM" and t["saidas"] == Decimal(3000) and t["perda_sobra"] == Decimal(-10)
+    assert t["abertura"] == Decimal(7000) and t["medido"] == Decimal(4000)  # linha repetida da rota não conta 2 vezes
+    assert t["fora"] is False                                                # 10 L de 3.000 = 0,33%
+    verif = {v["nome"]: v["estado"] for v in e["verificacoes"]}
+    assert verif["NF-e de combustível com entrada no webPosto"] == "erro"
+    assert verif["NF-e de produtos com entrada no webPosto"] == "alerta"
+    assert verif["Tanques: perdas e sobras até 0,6% do vendido"] == "ok"
+    assert [n["chave"] for n in e["notas_sem_entrada"]] == ["A", "B"]       # combustível primeiro

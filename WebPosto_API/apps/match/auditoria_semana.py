@@ -21,6 +21,8 @@ SOCIOS_PADRAO = "DONA ELIANE, MARCIO, MOISES, PROLABORE, SOCIO"
 LIMITE_DESPESAS = Decimal("0.01")    # despesas do caixa, sem as dos sócios, acima de 1% das vendas (ajustável)
 ACIMA_DO_HISTORICO = Decimal("1.3")   # 30% acima da média das últimas semanas do mesmo posto
 SEMANAS_HISTORICO = 8
+TOLERANCIA_TANQUE = Decimal("0.006")  # perda/sobra até 0,6% do volume vendido (referência ANP)
+DIAS_NOTAS = 60                       # NF-e emitidas contra o CNPJ nos últimos 60 dias
 LIMITE_VALES = Decimal("0.10")       # vales acima de 10% das vendas do frentista
 LIMITE_QUEBRA = Decimal("10")
 GRUPOS_DESPESA = ("Sócios", "Veículos e combustível de funcionários", "Sem categoria", "Operacionais")
@@ -87,6 +89,86 @@ async def _coletar(empresa_codigo: int, inicio: date, fim: date):
     except Exception:  # noqa: BLE001  (sem nomes, mostra só o código)
         nomes = {}
     return resultado, abastecimentos, nomes
+
+
+async def _coletar_estoque(empresa_codigo: int, inicio: date, fim: date) -> dict:
+    """LMC da semana, tanques e NF-e da SEFAZ (manifestação) × notas que deram entrada no webPosto."""
+    from src.modules.cash_reconciliation.adapters.webposto_http import paginar
+    from src.modules.cash_reconciliation.config import carregar_unidades
+    unidades = carregar_unidades()
+    unidade = unidades[empresa_codigo]
+    semana = {"dataInicial": inicio.isoformat(), "dataFinal": fim.isoformat(), "empresaCodigo": empresa_codigo}
+    lmc = [r for r in await paginar(unidade, "/INTEGRACAO/LMC", semana) if r.get("empresaCodigo") == empresa_codigo]
+    tanques = [r for r in await paginar(unidade, "/INTEGRACAO/TANQUE", {"empresaCodigo": empresa_codigo})
+               if r.get("empresaCodigo") == empresa_codigo]
+    janela = {"dataInicial": (fim - timedelta(days=DIAS_NOTAS)).isoformat(), "dataFinal": fim.isoformat()}
+    manif = [r for r in await paginar(unidade, "/INTEGRACAO/V1/NOTAS_MANIFESTACAO", {**janela, "empresaCodigo": empresa_codigo})
+             if r.get("empresaCodigo") == empresa_codigo]
+    # a nota pode ter entrado numa empresa ligada (ex.: conveniência que repassa ao posto)
+    ligadas = {empresa_codigo, *(c for c, u in unidades.items() if u.repasse_sangria_para == empresa_codigo)}
+    if unidade.repasse_sangria_para:
+        ligadas.add(unidade.repasse_sangria_para)
+    chaves = set()
+    for cod in ligadas:
+        chaves |= {r.get("chaveDocumento") for r in await paginar(unidades[cod], "/INTEGRACAO/V1/NOTAS_ENTRADA",
+                                                                  {**janela, "empresaCodigo": cod})}
+    return {"lmc": lmc, "tanques": tanques, "manifestacoes": manif, "chaves_entrada": chaves}
+
+
+def montar_estoque(bruto: dict, dias_semana: int = 7) -> dict:
+    """Tanques (LMC) e notas sem entrada, com as verificações correspondentes."""
+    nome_tanque = {t.get("tanqueCodigo"): t.get("nome") for t in bruto["tanques"] if t.get("nome")}
+    nome_produto = {t.get("produtoCodigo"): t.get("nome") for t in bruto["tanques"] if t.get("nome")}
+
+    def nome_de(r) -> str | None:
+        tanques = [nome_tanque.get(x.get("tanqueCodigo")) for x in r.get("lmcTanque") or []]
+        produtos = r.get("produtoCodigo") or []
+        produtos = produtos if isinstance(produtos, list) else [produtos]
+        nomes = [n for n in tanques if n] or [nome_produto[c] for c in produtos if c in nome_produto]
+        return " + ".join(dict.fromkeys(nomes)) or None
+    por: dict = {}
+    for r in {r["lmcCodigo"]: r for r in bruto["lmc"]}.values():  # a rota repete linhas: uma por LMC
+        x = por.setdefault(r["produtoLmcCodigo"], {"dias": [], "nome": None})
+        x["dias"].append(r)
+        x["nome"] = x["nome"] or nome_de(r)
+    tanques = []
+    for cod, x in por.items():
+        dias = sorted(x["dias"], key=lambda r: r["dataMovimento"])
+        saidas = sum(Decimal(str(r["saida"] or 0)) for r in dias)
+        perda = sum(Decimal(str(r["perdaSobra"] or 0)) for r in dias)
+        tanques.append({"produto": x["nome"] or f"Produto LMC {cod}",
+                        "abertura": Decimal(str(dias[0]["abertura"] or 0)),
+                        "entradas": sum(Decimal(str(r["entrada"] or 0)) for r in dias), "saidas": saidas,
+                        "escritural": Decimal(str(dias[-1]["escritural"] or 0)),
+                        "medido": Decimal(str(dias[-1]["fechamento"] or 0)), "perda_sobra": perda,
+                        "pct": (perda / saidas) if saidas else Decimal(0),
+                        "fora": bool(saidas) and abs(perda) > saidas * TOLERANCIA_TANQUE,
+                        "dias_sem_lmc": dias_semana - len(dias)})
+    sem = [r for r in bruto["manifestacoes"] if r.get("chaveDocumento") not in bruto["chaves_entrada"]]
+    notas = sorted(({"emissao": r.get("dataEmissao"), "fornecedor": r.get("razaoSocialFornecedor") or "—",
+                     "cnpj": r.get("cnpjFornecedor"), "valor": Decimal(str(r.get("valor") or 0)),
+                     "tipo": r.get("tipoProduto") or "Não informado",
+                     "manifestada": r.get("situacaoManifestacao") == 1, "chave": r.get("chaveDocumento")}
+                    for r in sem), key=lambda n: (n["tipo"] != "Combustível", n["emissao"] or ""))
+    comb = [n for n in notas if n["tipo"] == "Combustível"]
+    outras = [n for n in notas if n["tipo"] != "Combustível"]
+    fora = [t for t in tanques if t["fora"]]
+    verificacoes = [
+        _verif("NF-e de combustível com entrada no webPosto", not comb,
+               "Todas as notas de combustível da SEFAZ deram entrada." if not comb else
+               f"{len(comb)} nota(s) de combustível sem entrada: {_brl(sum((n['valor'] for n in comb), Decimal(0)))}."),
+        _verif("Tanques: perdas e sobras até 0,6% do vendido", not fora and bool(tanques),
+               ("Sem LMC na semana." if not tanques else
+                "; ".join(f"{t['produto']}: {t['perda_sobra']:+.2f} L ({_pct(t['pct'])})".replace(".", ",") for t in tanques))),
+        _verif("LMC lançado todos os dias", all(t["dias_sem_lmc"] <= 0 for t in tanques),
+               "LMC completo na semana." if all(t["dias_sem_lmc"] <= 0 for t in tanques) else
+               f"Faltam {max(t['dias_sem_lmc'] for t in tanques)} dia(s) de LMC: perdas e sobras da semana ficam incompletas."),
+        _verif("NF-e de produtos com entrada no webPosto", not outras,
+               "Todas deram entrada." if not outras else
+               f"{len(outras)} nota(s) sem entrada no webPosto ({_brl(sum((n['valor'] for n in outras), Decimal(0)))})."
+               " Podem ser da loja (Linx): conferir.", grave=False),
+    ]
+    return {"tanques": tanques, "notas_sem_entrada": notas, "verificacoes": verificacoes, "dias_notas": DIAS_NOTAS}
 
 
 def montar(resultado, abastecimentos, nomes: dict[int, str], socios: list[str], limite: Decimal = LIMITE_DESPESAS,
@@ -229,6 +311,13 @@ def gerar(con, posto, inicio: date, fim: date) -> dict:
     resultado, abastecimentos, nomes = asyncio.run(_coletar(posto["empresa_codigo_webposto"], inicio, fim))
     dados = montar(resultado, abastecimentos, nomes, palavras_socios(con), limite_despesas(con),
                    _pct_operacional_anteriores(con, posto["id"], inicio))
+    try:
+        estoque = montar_estoque(asyncio.run(_coletar_estoque(posto["empresa_codigo_webposto"], inicio, fim)),
+                                 max(1, min(7, (date.today() - inicio).days)))
+        dados["estoque"] = estoque
+        dados["verificacoes"] += estoque["verificacoes"]
+    except Exception as exc:  # noqa: BLE001  (o resto da auditoria vale mesmo sem o estoque)
+        dados["estoque"] = {"erro": f"Não consegui ler LMC/notas no webPosto ({type(exc).__name__})."}
     con.execute(
         "INSERT INTO auditoria_semana(posto_id, inicio, fim, dados_json, gerado_em) VALUES (?,?,?,?,?)"
         " ON CONFLICT(posto_id, inicio) DO UPDATE SET fim=excluded.fim, dados_json=excluded.dados_json,"
