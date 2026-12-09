@@ -336,6 +336,11 @@ CREATE TABLE auditoria_semana (
     UNIQUE (posto_id, inicio));
 ALTER TABLE instalacao ADD COLUMN palavras_socios TEXT;
 ALTER TABLE instalacao ADD COLUMN limite_despesas TEXT;
+CREATE TABLE contagem_galao (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, posto_id INTEGER NOT NULL REFERENCES posto(id),
+    dia TEXT NOT NULL, produto_codigo INTEGER NOT NULL, produto TEXT NOT NULL, quantidade INTEGER NOT NULL,
+    usuario_id INTEGER REFERENCES usuario(id), registrado_em TEXT NOT NULL,
+    UNIQUE (posto_id, dia, produto_codigo));
 """
 
 _MIGRACOES = [

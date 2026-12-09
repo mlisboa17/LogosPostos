@@ -205,3 +205,45 @@ def test_agua_pago_sem_nota_e_estoque_negativo():
     assert verif == {"Água paga no caixa com nota de entrada": "erro", "Água sem estoque negativo": "erro",
                      "Água sem ajuste manual de estoque": "alerta"}  # santa clara: 10 - 5 vendidos = 5, mas fechou em 0
     assert santa["ajuste"] == -5
+
+
+def test_contagem_fisica_dos_galoes(fab, con, monkeypatch):
+    acesso.criar_usuario(con, "Diretor", "admin", SENHA, Perfil.ADMINISTRADOR, [])
+    pid = banco.inserir_posto(con, "AP Casa Caiada", "Casa Caiada", None, 5555)
+    acesso.criar_usuario(con, "Gerente", "gerente", SENHA, Perfil.GERENTE, [pid])
+
+    async def falso(cod, i, f):
+        return _semana()
+
+    async def estoque_falso(cod, i, f):
+        return _estoque()
+
+    async def agua_falsa(cod, i, f):
+        return _agua()
+    monkeypatch.setattr(aud, "_coletar", falso)
+    monkeypatch.setattr(aud, "_coletar_estoque", estoque_falso)
+    monkeypatch.setattr(aud, "_coletar_agua", agua_falsa)
+    aud.gerar(con, banco.obter_posto(con, pid), INI, FIM)
+    verif = {v["nome"]: v["estado"] for v in aud.ler(con, pid, INI).dados["verificacoes"]}
+    assert verif["Contagem física dos galões"] == "alerta"  # ainda não contado
+    cli = TestClient(criar_app(fab), base_url="http://127.0.0.1", follow_redirects=False)
+    tok = re.search(r'name="csrf" value="([^"]+)"', cli.get("/entrar").text).group(1)
+    cli.post("/entrar", data={"login": "gerente", "senha": SENHA, "csrf": tok})
+    html = cli.get(f"/auditoria-semana?posto_id={pid}&inicio=2026-11-30").text
+    assert "Contagem física dos galões em 06/12/2026" in html and 'name="galao_1"' in html
+    csrf = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    r = cli.post("/auditoria-semana/contagem", data={"csrf": csrf, "posto_id": pid, "inicio": "2026-11-30",
+                                                     "galao_1": "0", "galao_2": "3"})
+    assert r.headers["location"].endswith("ok=contagem")
+    dados = aud.ler(con, pid, INI).dados
+    santa = next(p for p in dados["agua"]["produtos"] if p["codigo"] == 1)
+    indaia = next(p for p in dados["agua"]["produtos"] if p["codigo"] == 2)
+    assert santa["contado"] == 0 and not santa["diferenca_contagem"]
+    assert indaia["contado"] == 3 and indaia["diferenca_contagem"] == 3   # sistema 0, contou 3
+    verif = {v["nome"]: v for v in dados["verificacoes"]}
+    assert verif["Contagem física dos galões"]["estado"] == "erro" and "AGUA INDAIA 20LT: contado 3, sistema 0 (+3)" in verif["Contagem física dos galões"]["detalhe"]
+    assert sum(v["nome"] == "Contagem física dos galões" for v in dados["verificacoes"]) == 1
+    aud.gerar(con, banco.obter_posto(con, pid), INI, FIM)  # atualizar mantém a contagem
+    assert next(p for p in aud.ler(con, pid, INI).dados["agua"]["produtos"] if p["codigo"] == 2)["contado"] == 3
+    r = cli.post("/auditoria-semana/contagem", data={"csrf": csrf, "posto_id": pid, "inicio": "2026-11-30", "galao_1": "abc"})
+    assert r.status_code == 400

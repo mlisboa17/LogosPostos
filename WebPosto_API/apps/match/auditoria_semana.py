@@ -243,7 +243,7 @@ def montar_agua(bruto: dict, despesas: list[dict], inicio: date) -> dict:
             continue
         valor_v = sum(Decimal(str(r.get("totalVenda") or 0)) for r in v)
         custo_v = sum(Decimal(str(r.get("totalCusto") or 0)) for r in v)
-        produtos.append({"produto": nome, "inicial": ini, "compras": q_c, "vendas": q_v, "final": fim,
+        produtos.append({"codigo": cod, "produto": nome, "inicial": ini, "compras": q_c, "vendas": q_v, "final": fim,
                          "esperado": ini + q_c - q_v, "ajuste": fim - (ini + q_c - q_v), "valor_vendas": valor_v, "margem": valor_v - custo_v,
                          "negativos": negativos, "zerados_com_venda": zerados})
         m = por_marca.setdefault(marca(nome), {"marca": marca(nome), "notas": Decimal(0), "qtd_notas": Decimal(0), "pago_caixa": Decimal(0),
@@ -436,6 +436,7 @@ def gerar(con, posto, inicio: date, fim: date) -> dict:
         agua = montar_agua(asyncio.run(_coletar_agua(posto["empresa_codigo_webposto"], inicio, fim)), despesas, inicio)
         dados["agua"] = agua
         dados["verificacoes"] += agua["verificacoes"]
+        aplicar_contagem(dados, contagens(con, posto["id"], fim))
     except Exception as exc:  # noqa: BLE001
         dados["agua"] = {"erro": f"Não consegui ler o estoque de água no webPosto ({type(exc).__name__})."}
     con.execute(
@@ -463,6 +464,61 @@ def ler(con, posto_id: int, inicio: date) -> Registro | None:
         return None
     return Registro(json.loads(r["dados_json"], parse_float=Decimal), r["gerado_em"], r["aprovador"], r["aprovado_em"],
                     r["observacao"])
+
+
+NOME_CONTAGEM = "Contagem física dos galões"
+
+
+def contagens(con, posto_id: int, dia: date) -> dict[int, dict]:
+    linhas = con.execute("SELECT c.*, u.nome AS usuario FROM contagem_galao c LEFT JOIN usuario u ON u.id=c.usuario_id"
+                         " WHERE c.posto_id=? AND c.dia=?", (posto_id, dia.isoformat())).fetchall()
+    return {r["produto_codigo"]: {"quantidade": r["quantidade"], "usuario": r["usuario"], "registrado_em": r["registrado_em"]}
+            for r in linhas}
+
+
+def aplicar_contagem(dados: dict, contados: dict[int, dict]) -> None:
+    """Põe a contagem de cada galão ao lado do estoque do sistema e refaz a verificação."""
+    agua = dados.get("agua") or {}
+    produtos = agua.get("produtos") or []
+    if not produtos:
+        return
+    difs = []
+    for p in produtos:
+        c = contados.get(p.get("codigo"))
+        p["contado"] = c["quantidade"] if c else None
+        p["diferenca_contagem"] = (Decimal(c["quantidade"]) - Decimal(p["final"])) if c else None
+        if c and p["diferenca_contagem"]:
+            difs.append(p)
+    faltam = [p for p in produtos if p["contado"] is None]
+    if faltam and len(faltam) == len(produtos):
+        v = _verif(NOME_CONTAGEM, False, "Sem contagem do último dia da semana. O gerente digita na Auditoria da semana.",
+                   grave=False)
+    elif difs:
+        v = _verif(NOME_CONTAGEM, False, "; ".join(
+            f"{p['produto']}: contado {p['contado']}, sistema {int(p['final'])} ({int(p['diferenca_contagem']):+d})" for p in difs))
+    else:
+        v = _verif(NOME_CONTAGEM, not faltam, "Contagem igual ao sistema." if not faltam else
+                   f"Contagem igual ao sistema; faltou contar: {', '.join(p['produto'] for p in faltam)}.", grave=False)
+    quem = next(iter(contados.values()), None)
+    agua["contagem_por"] = f"{quem['usuario']} em {quem['registrado_em']}" if quem else None
+    dados["verificacoes"] = [x for x in dados["verificacoes"] if x["nome"] != NOME_CONTAGEM] + [v]
+
+
+def registrar_contagem(con, posto_id: int, inicio: date, quantidades: dict[int, int], usuario_id: int) -> None:
+    """Grava a contagem do domingo (fim da semana) e atualiza a foto guardada da semana."""
+    _, fim = semana_de(inicio)
+    reg = ler(con, posto_id, inicio)
+    nomes = {p["codigo"]: p["produto"] for p in ((reg.dados.get("agua") or {}).get("produtos") or [])} if reg else {}
+    for cod, qtd in quantidades.items():
+        con.execute("INSERT INTO contagem_galao(posto_id, dia, produto_codigo, produto, quantidade, usuario_id, registrado_em)"
+                    " VALUES (?,?,?,?,?,?,?) ON CONFLICT(posto_id, dia, produto_codigo) DO UPDATE SET"
+                    " quantidade=excluded.quantidade, usuario_id=excluded.usuario_id, registrado_em=excluded.registrado_em",
+                    (posto_id, fim.isoformat(), cod, nomes.get(cod, str(cod)), qtd, usuario_id, banco._agora()))
+    if reg is not None:
+        aplicar_contagem(reg.dados, contagens(con, posto_id, fim))
+        con.execute("UPDATE auditoria_semana SET dados_json=? WHERE posto_id=? AND inicio=?",
+                    (_json(reg.dados), posto_id, inicio.isoformat()))
+    con.commit()
 
 
 def aprovar(con, posto_id: int, inicio: date, usuario_id: int, observacao: str) -> None:

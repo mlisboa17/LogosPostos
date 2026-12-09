@@ -126,11 +126,13 @@
 {% elif ag.sem_produtos or not ag.produtos %}<p class="dica">Nenhum galão de água com movimento na semana.</p>
 {% else %}
 <div class="tabela"><table>
-  <thead><tr><th>Produto</th><th class="num">Estoque inicial</th><th class="num">Compras (notas)</th><th class="num">Vendas</th><th class="num">Ajuste manual</th><th class="num">Estoque final</th><th class="num">Vendido (R$)</th><th class="num">Margem (R$)</th><th>Pontos</th></tr></thead>
+  <thead><tr><th>Produto</th><th class="num">Estoque inicial</th><th class="num">Compras (notas)</th><th class="num">Vendas</th><th class="num">Ajuste manual</th><th class="num">Estoque final</th><th class="num">Contado</th><th class="num">Vendido (R$)</th><th class="num">Margem (R$)</th><th>Pontos</th></tr></thead>
   <tbody>{% for p in ag.produtos %}<tr><td><b>{{ p.produto }}</b></td><td class="num">{{ p.inicial|int }}</td><td class="num">{{ p.compras|int }}</td><td class="num">{{ p.vendas|int }}</td>
-    <td class="num {{ 'texto-alerta' if p.ajuste else '' }}">{{ ("%+d"|format(p.ajuste|int)) if p.ajuste else "—" }}</td><td class="num">{{ p.final|int }}</td><td class="num">{{ p.valor_vendas|dinheiro }}</td><td class="num">{{ p.margem|dinheiro }}</td>
+    <td class="num {{ 'texto-alerta' if p.ajuste else '' }}">{{ ("%+d"|format(p.ajuste|int)) if p.ajuste else "—" }}</td><td class="num">{{ p.final|int }}</td>
+    <td class="num">{% if p.contado is defined and p.contado is not none %}{% if p.diferenca_contagem %}<span class="selo rejeitado">{{ p.contado }} ({{ "%+d"|format(p.diferenca_contagem|int) }})</span>{% else %}<span class="selo aprovado">{{ p.contado }}</span>{% endif %}{% else %}—{% endif %}</td>
+    <td class="num">{{ p.valor_vendas|dinheiro }}</td><td class="num">{{ p.margem|dinheiro }}</td>
     <td>{% if p.negativos %}<span class="selo rejeitado">estoque negativo</span>{% elif p.zerados_com_venda %}<span class="selo alerta">vendeu com estoque zerado</span>{% endif %}</td></tr>{% endfor %}
-  <tr><td><b>Total</b></td><td></td><td class="num"><b>{{ ag.compras_total|int }}</b></td><td class="num"><b>{{ ag.vendas_total|int }}</b></td><td colspan="5"></td></tr></tbody>
+  <tr><td><b>Total</b></td><td></td><td class="num"><b>{{ ag.compras_total|int }}</b></td><td class="num"><b>{{ ag.vendas_total|int }}</b></td><td colspan="6"></td></tr></tbody>
 </table></div>
 <div class="tabela"><table>
   <thead><tr><th>Marca</th><th class="num">Notas de entrada (galões)</th><th class="num">Notas de entrada (R$)</th><th class="num">Pago no caixa (R$)</th><th>Situação</th><th>Pagamentos no caixa</th></tr></thead>
@@ -138,6 +140,16 @@
     <td>{% if m.sem_nota %}<span class="selo rejeitado">pago sem nota</span>{% elif m.pago_caixa %}<span class="selo aprovado">confere</span>{% else %}<span class="selo neutro">pago fora do caixa</span>{% endif %}</td>
     <td>{% for x in m.pagamentos %}{{ x.dia|data }} · {{ x.descricao }} · {{ x.valor|dinheiro }}<br>{% endfor %}</td></tr>{% endfor %}</tbody>
 </table></div>
+{% if pode_contar %}
+<details class="cartao nao-imprimir"{% if not ag.contagem_por %} open{% endif %}><summary><b>Contagem física dos galões em {{ fim|data }}</b>{% if ag.contagem_por %} · registrada por {{ ag.contagem_por.split(" em ")[0] }}{% endif %}</summary>
+  <form method="post" action="/auditoria-semana/contagem"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="posto_id" value="{{ posto.id }}"><input type="hidden" name="inicio" value="{{ inicio.isoformat() }}">
+    <div class="tabela"><table><thead><tr><th>Galão</th><th class="num">Quantos tem no posto (cheios)</th></tr></thead><tbody>
+    {% for p in ag.produtos %}<tr><td>{{ p.produto }}</td><td class="num"><input type="number" name="galao_{{ p.codigo }}" min="0" max="10000" step="1" inputmode="numeric" style="width:7em" value="{{ p.contado if p.contado is defined and p.contado is not none else '' }}"></td></tr>{% endfor %}
+    </tbody></table></div>
+    <button type="submit">Salvar contagem</button>
+    <p class="dica">Conte no domingo à noite, depois do último caixa. O Match compara com o estoque do sistema no fim do dia.</p>
+  </form></details>
+{% endif %}
 <p class="dica">O estoque do webPosto é calculado pelas notas e vendas, por isso sempre "fecha". O vazamento aparece quando a água é paga no caixa sem nota, quando o estoque fica negativo (vendeu o que não entrou), quando há ajuste manual de estoque ou na contagem física. As notas de até 7 dias antes da semana contam para os pagamentos feitos nela.</p>
 {% endif %}
 

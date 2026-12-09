@@ -980,12 +980,14 @@ async def auditoria_semana_tela(ctx: Ctx = Depends(_ctx), posto_id: int = 0, ini
     registro = aud.ler(ctx.con, posto["id"], ini) if posto else None
     mensagens = {"gerada": "Auditoria da semana atualizada com os dados do webPosto.", "aprovada": "Semana aprovada.",
                  "socios": "Palavras dos sócios salvas. Clique em Atualizar para reclassificar as despesas.",
-                 "limite": "Limite salvo. Clique em Atualizar para reconferir a semana."}
+                 "limite": "Limite salvo. Clique em Atualizar para reconferir a semana.",
+                 "contagem": "Contagem dos galões salva e comparada com o sistema."}
     return _pagina(ctx, "auditoria_semana.html", postos=postos, posto=posto, inicio=ini, fim=fim, semanas=semanas,
                    visao=visao, registro=registro, d=registro.dados if registro else None,
                    socios=", ".join(aud.palavras_socios(ctx.con)),
                    limite_pct=f"{aud.limite_despesas(ctx.con) * 100:.1f}", pode_aprovar=ctx.pode(Acao.APROVAR_CONFERENCIA),
-                   pode_configurar=ctx.pode(Acao.CONFIGURAR), ainda_aberta=fim >= date.today(),
+                   pode_configurar=ctx.pode(Acao.CONFIGURAR),
+                   pode_contar=bool(posto) and ctx.pode(Acao.COLETAR, posto["id"]), ainda_aberta=fim >= date.today(),
                    mensagem=mensagens.get(ok))
 
 
@@ -1033,6 +1035,30 @@ async def auditoria_semana_limite(ctx: Ctx = Depends(_ctx_post)):
     ctx.con.commit()
     acesso.registrar(ctx.con, ctx.uid, "configurar", f"limite_despesas={pct}%")
     return _ir(f"/auditoria-semana?posto_id={_txt(ctx.form, 'posto_id')}&inicio={_txt(ctx.form, 'inicio')}&ok=limite")
+
+
+@router.post("/auditoria-semana/contagem")
+async def auditoria_semana_contagem(ctx: Ctx = Depends(_ctx_post)):
+    """O gerente digita quantos galões de cada água tem no posto no domingo (fim da semana)."""
+    from apps.match import auditoria_semana as aud
+    posto_id = int(_txt(ctx.form, "posto_id") or 0)
+    ctx.exigir(Acao.COLETAR, posto_id)
+    ini, _ = _semana_pedida(_txt(ctx.form, "inicio"))
+    quantidades = {}
+    for chave in ctx.form.keys():
+        if chave.startswith("galao_") and _txt(ctx.form, chave) != "":
+            try:
+                qtd = int(_txt(ctx.form, chave))
+            except ValueError:
+                raise Recusado(400, "Digite a quantidade de galões em números inteiros.")
+            if not 0 <= qtd <= 10000:
+                raise Recusado(400, "Quantidade de galões fora do esperado.")
+            quantidades[int(chave.removeprefix("galao_"))] = qtd
+    if not quantidades:
+        raise Recusado(400, "Digite a quantidade de pelo menos um galão.")
+    aud.registrar_contagem(ctx.con, posto_id, ini, quantidades, ctx.uid)
+    acesso.registrar(ctx.con, ctx.uid, "contagem_galao", f"posto={posto_id} inicio={ini} itens={len(quantidades)}")
+    return _ir(f"/auditoria-semana?posto_id={posto_id}&inicio={ini.isoformat()}&ok=contagem")
 
 
 @router.post("/auditoria-semana/socios")
