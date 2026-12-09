@@ -119,6 +119,28 @@
 {% else %}<p class="aviso ok">Todas as NF-e dos últimos {{ est.dias_notas }} dias deram entrada no webPosto.</p>{% endif %}
 {% endif %}
 
+<h2>ÁGUA PARA REVENDA</h2>
+{% set ag = d.agua if d.agua is defined else None %}
+{% if not ag %}<p class="dica">Clique em Atualizar para incluir a água.</p>
+{% elif ag.erro %}<p class="aviso">{{ ag.erro }}</p>
+{% elif ag.sem_produtos or not ag.produtos %}<p class="dica">Nenhum galão de água com movimento na semana.</p>
+{% else %}
+<div class="tabela"><table>
+  <thead><tr><th>Produto</th><th class="num">Estoque inicial</th><th class="num">Compras (notas)</th><th class="num">Vendas</th><th class="num">Ajuste manual</th><th class="num">Estoque final</th><th class="num">Vendido (R$)</th><th class="num">Margem (R$)</th><th>Pontos</th></tr></thead>
+  <tbody>{% for p in ag.produtos %}<tr><td><b>{{ p.produto }}</b></td><td class="num">{{ p.inicial|int }}</td><td class="num">{{ p.compras|int }}</td><td class="num">{{ p.vendas|int }}</td>
+    <td class="num {{ 'texto-alerta' if p.ajuste else '' }}">{{ ("%+d"|format(p.ajuste|int)) if p.ajuste else "—" }}</td><td class="num">{{ p.final|int }}</td><td class="num">{{ p.valor_vendas|dinheiro }}</td><td class="num">{{ p.margem|dinheiro }}</td>
+    <td>{% if p.negativos %}<span class="selo rejeitado">estoque negativo</span>{% elif p.zerados_com_venda %}<span class="selo alerta">vendeu com estoque zerado</span>{% endif %}</td></tr>{% endfor %}
+  <tr><td><b>Total</b></td><td></td><td class="num"><b>{{ ag.compras_total|int }}</b></td><td class="num"><b>{{ ag.vendas_total|int }}</b></td><td colspan="5"></td></tr></tbody>
+</table></div>
+<div class="tabela"><table>
+  <thead><tr><th>Marca</th><th class="num">Notas de entrada (galões)</th><th class="num">Notas de entrada (R$)</th><th class="num">Pago no caixa (R$)</th><th>Situação</th><th>Pagamentos no caixa</th></tr></thead>
+  <tbody>{% for m in ag.marcas %}<tr><td><b>{{ m.marca }}</b></td><td class="num">{{ m.qtd_notas|int }}</td><td class="num">{{ m.notas|dinheiro }}</td><td class="num">{{ m.pago_caixa|dinheiro }}</td>
+    <td>{% if m.sem_nota %}<span class="selo rejeitado">pago sem nota</span>{% elif m.pago_caixa %}<span class="selo aprovado">confere</span>{% else %}<span class="selo neutro">pago fora do caixa</span>{% endif %}</td>
+    <td>{% for x in m.pagamentos %}{{ x.dia|data }} · {{ x.descricao }} · {{ x.valor|dinheiro }}<br>{% endfor %}</td></tr>{% endfor %}</tbody>
+</table></div>
+<p class="dica">O estoque do webPosto é calculado pelas notas e vendas, por isso sempre "fecha". O vazamento aparece quando a água é paga no caixa sem nota, quando o estoque fica negativo (vendeu o que não entrou), quando há ajuste manual de estoque ou na contagem física. As notas de até 7 dias antes da semana contam para os pagamentos feitos nela.</p>
+{% endif %}
+
 <h2>DESPESAS DO CAIXA</h2>
 {% for g in d.despesas.grupos if g.itens %}
 <details class="cartao"{% if g.nome != "Operacionais" %} open{% endif %}>

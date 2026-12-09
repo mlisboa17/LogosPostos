@@ -104,6 +104,10 @@ def test_tela_gera_aprova_e_telegram(fab, con, monkeypatch):
     async def estoque_falso(cod, i, f):
         return _estoque()
     monkeypatch.setattr(aud, "_coletar_estoque", estoque_falso)
+
+    async def agua_falsa(cod, i, f):
+        return _agua()
+    monkeypatch.setattr(aud, "_coletar_agua", agua_falsa)
     cli = TestClient(criar_app(fab), base_url="http://127.0.0.1", follow_redirects=False)
     tok = re.search(r'name="csrf" value="([^"]+)"', cli.get("/entrar").text).group(1)
     cli.post("/entrar", data={"login": "admin", "senha": SENHA, "csrf": tok})
@@ -115,6 +119,7 @@ def test_tela_gera_aprova_e_telegram(fab, con, monkeypatch):
     html = cli.get(f"/auditoria-semana?posto_id={pid}&inicio=2026-11-30").text
     for trecho in ("CHECKLIST DA SEMANA", "Caixas consolidados", "não confere", "HENRIQUE (7)", "Sócios",
                    "DESPESAS DONA ELIANE", "TANQUES E NOTAS FISCAIS", "GASOLINA COMUM", "DISTRIBUIDORA",
+                   "ÁGUA PARA REVENDA", "AGUA INDAIA 20LT", "estoque negativo",
                    "Aprovar a semana"):
         assert trecho in html, trecho
     cli.post("/auditoria-semana/aprovar", data={"csrf": csrf, "posto_id": pid, "inicio": "2026-11-30",
@@ -163,3 +168,40 @@ def test_estoque_tanque_e_notas_sem_entrada():
     assert verif["NF-e de produtos com entrada no webPosto"] == "alerta"
     assert verif["Tanques: perdas e sobras até 0,6% do vendido"] == "ok"
     assert [n["chave"] for n in e["notas_sem_entrada"]] == ["A", "B"]       # combustível primeiro
+
+
+def _agua():
+    return {"produtos": {1: "AGUA SANTA CLARA 20LT", 2: "AGUA INDAIA 20LT"},
+            "saldos": {"2026-11-29": {1: 10, 2: 1}, "2026-11-30": {1: 5, 2: -1}, "2026-12-01": {1: 0, 2: 0}},
+            "compras": [{"produtoCodigo": 1, "dataEntrada": "2026-11-27", "quantidade": 20, "totalCompra": 120.0},
+                        {"produtoCodigo": 2, "dataEntrada": "2026-12-01", "quantidade": 1, "totalCompra": 6.0}],
+            "vendas": [{"produtoCodigo": 1, "dataMovimento": "2026-12-01", "quantidade": 5, "totalVenda": 45.0, "totalCusto": 30.0},
+                       {"produtoCodigo": 2, "dataMovimento": "2026-11-30", "quantidade": 2, "totalVenda": 18.0, "totalCusto": 12.0}]}
+
+
+def test_produtos_agua_pega_o_grupo_dos_galoes():
+    prods = [{"produtoCodigo": 1, "nome": "AGUA SANTA CLARA 20LT", "grupoCodigo": 5},
+             {"produtoCodigo": 2, "nome": "AGUA INDAIA 10LT", "grupoCodigo": 5},
+             {"produtoCodigo": 3, "nome": "AGUA DESTILADA", "grupoCodigo": 9},
+             {"produtoCodigo": 4, "nome": "AGUA SANITARIA CLORITO 1LT", "grupoCodigo": 9},
+             {"produtoCodigo": 5, "nome": "OLEO 1LT", "grupoCodigo": 5},
+             {"produtoCodigo": 6, "nome": "AGUA MINERAL CRYSTAL 1,5L", "grupoCodigo": 5}]
+    assert aud.produtos_agua(prods) == {1: "AGUA SANTA CLARA 20LT", 2: "AGUA INDAIA 10LT"}
+    assert aud.marca("AGUA PRATA DO VALE 20LT") == "PRATA DO VALE" and aud.marca("AGUA SANTA CLARA 20LT PET") == "SANTA CLARA"
+
+
+def test_agua_pago_sem_nota_e_estoque_negativo():
+    despesas = [{"dia": "2026-11-30", "plano": "COMPRA DE AGUA RETORNAVEL PARA REVENDA", "descricao": "pagamento santa clara", "valor": Decimal("120")},
+                {"dia": "2026-12-01", "plano": "LUBRIFICANTES / PRODUTOS PISTA", "descricao": "ref pagamento indaia", "valor": Decimal("50")},
+                {"dia": "2026-12-01", "plano": "AGUA PARA CONSUMO", "descricao": "agua loja", "valor": Decimal("9")}]
+    a = aud.montar_agua(_agua(), despesas, INI)
+    marcas = {m["marca"]: m for m in a["marcas"]}
+    assert not marcas["SANTA CLARA"]["sem_nota"] and marcas["INDAIA"]["sem_nota"]  # 50 pagos, nota de 6
+    indaia = next(p for p in a["produtos"] if p["produto"] == "AGUA INDAIA 20LT")
+    assert indaia["negativos"] == ["2026-11-30"] and indaia["compras"] == 1 and indaia["vendas"] == 2
+    santa = next(p for p in a["produtos"] if p["produto"] == "AGUA SANTA CLARA 20LT")
+    assert santa["compras"] == 0 and santa["zerados_com_venda"] == ["2026-12-01"]  # nota de 27/11 é de antes da semana
+    verif = {v["nome"]: v["estado"] for v in a["verificacoes"]}
+    assert verif == {"Água paga no caixa com nota de entrada": "erro", "Água sem estoque negativo": "erro",
+                     "Água sem ajuste manual de estoque": "alerta"}  # santa clara: 10 - 5 vendidos = 5, mas fechou em 0
+    assert santa["ajuste"] == -5

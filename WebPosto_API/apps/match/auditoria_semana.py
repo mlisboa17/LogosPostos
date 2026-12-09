@@ -171,6 +171,119 @@ def montar_estoque(bruto: dict, dias_semana: int = 7) -> dict:
     return {"tanques": tanques, "notas_sem_entrada": notas, "verificacoes": verificacoes, "dias_notas": DIAS_NOTAS}
 
 
+# ---------------------------------------------------------------- água para revenda
+
+_GALAO = re.compile(r"^AGUA\b.*\b[1-9]\d\s*LT?\b", re.I)     # galões de 10 a 99 L: AGUA SANTA CLARA 20LT, CRYSTAL 20L
+_TAMANHO = re.compile(r"\b\d+\s*(LT|L|LITROS?)\b|\bPET\b|\bAGUA\b", re.I)
+_CONSUMO = re.compile(r"CONSUMO", re.I)
+TOLERANCIA_PAGAMENTO = Decimal("1.00")
+DIAS_ANTES_NOTA = 7  # a nota pode chegar alguns dias antes do pagamento no caixa
+
+
+def produtos_agua(produtos: list[dict]) -> dict[int, str]:
+    """Os galões de água para revenda: o grupo de produtos onde estão os 'AGUA ... 20LT' (fica de fora a destilada)."""
+    from collections import Counter
+    grupos = Counter(p.get("grupoCodigo") for p in produtos if _GALAO.search(p.get("nome") or ""))
+    if not grupos:
+        return {}
+    grupo = grupos.most_common(1)[0][0]
+    return {p["produtoCodigo"]: (p.get("nome") or "").strip() for p in produtos
+            if p.get("grupoCodigo") == grupo and _GALAO.search(p.get("nome") or "")}
+
+
+def marca(nome: str) -> str:
+    return " ".join(_TAMANHO.sub(" ", nome.upper()).split())
+
+
+async def _coletar_agua(empresa_codigo: int, inicio: date, fim: date) -> dict:
+    from src.modules.cash_reconciliation.adapters.webposto_http import paginar
+    from src.modules.cash_reconciliation.config import carregar_unidades
+    unidade = carregar_unidades()[empresa_codigo]
+    emp = {"empresaCodigo": empresa_codigo}
+    agua = produtos_agua([p for p in await paginar(unidade, "/INTEGRACAO/PRODUTO", emp)])
+    if not agua:
+        return {"produtos": {}}
+
+    async def estoque(d: date) -> dict[int, Decimal]:
+        linhas = await paginar(unidade, "/INTEGRACAO/ESTOQUE_PERIODO", {**emp, "dataInicial": d.isoformat(), "dataFinal": d.isoformat()})
+        return {r["codigoProduto"]: Decimal(str(r.get("quatidadeEstoque") or 0)) for r in linhas if r.get("codigoProduto") in agua}
+
+    dias = [inicio + timedelta(days=n) for n in range((fim - inicio).days + 1) if inicio + timedelta(days=n) < date.today()]
+    saldos = {d.isoformat(): await estoque(d) for d in [inicio - timedelta(days=1), *dias]}
+    janela = {**emp, "dataInicial": (inicio - timedelta(days=DIAS_ANTES_NOTA)).isoformat(), "dataFinal": fim.isoformat()}
+    compras = [r for r in await paginar(unidade, "/INTEGRACAO/V1/NOTAS_ENTRADA/ITENS", janela)
+               if r.get("empresaCodigo") == empresa_codigo and r.get("produtoCodigo") in agua]
+    semana = {**emp, "dataInicial": inicio.isoformat(), "dataFinal": fim.isoformat()}
+    vendas = [r for r in await paginar(unidade, "/INTEGRACAO/V1/VENDAS/ITENS", semana)
+              if r.get("empresaCodigo") == empresa_codigo and r.get("produtoCodigo") in agua]
+    return {"produtos": agua, "saldos": saldos, "compras": compras, "vendas": vendas}
+
+
+def montar_agua(bruto: dict, despesas: list[dict], inicio: date) -> dict:
+    """Por produto: estoque inicial, compras, vendas, estoque final, dias zerados; por marca: nota × pago no caixa."""
+    agua = {int(k): v for k, v in bruto.get("produtos", {}).items()}
+    if not agua:
+        return {"produtos": [], "marcas": [], "verificacoes": [], "sem_produtos": True}
+    d0 = (inicio - timedelta(days=1)).isoformat()
+    saldos = {d: {int(k): Decimal(v) for k, v in s.items()} for d, s in bruto["saldos"].items()}
+    dias = sorted(d for d in saldos if d != d0)
+    fim_d = dias[-1] if dias else d0
+    produtos, por_marca = [], {}
+    for cod, nome in sorted(agua.items(), key=lambda x: x[1]):
+        c_sem = [r for r in bruto["compras"] if r["produtoCodigo"] == cod and (r.get("dataEntrada") or "")[:10] >= inicio.isoformat()]
+        v = [r for r in bruto["vendas"] if r["produtoCodigo"] == cod]
+        q_c = sum(Decimal(str(r.get("quantidade") or 0)) for r in c_sem)
+        q_v = sum(Decimal(str(r.get("quantidade") or 0)) for r in v)
+        ini = saldos.get(d0, {}).get(cod, Decimal(0))
+        fim = saldos.get(fim_d, {}).get(cod, Decimal(0))
+        zerados = [d for d in dias if saldos[d].get(cod, Decimal(0)) <= 0 and any(
+            r["produtoCodigo"] == cod and r.get("dataMovimento", "")[:10] == d for r in bruto["vendas"])]
+        negativos = [d for d in dias if saldos[d].get(cod, Decimal(0)) < 0]
+        if not (q_c or q_v or ini or fim):
+            continue
+        valor_v = sum(Decimal(str(r.get("totalVenda") or 0)) for r in v)
+        custo_v = sum(Decimal(str(r.get("totalCusto") or 0)) for r in v)
+        produtos.append({"produto": nome, "inicial": ini, "compras": q_c, "vendas": q_v, "final": fim,
+                         "esperado": ini + q_c - q_v, "ajuste": fim - (ini + q_c - q_v), "valor_vendas": valor_v, "margem": valor_v - custo_v,
+                         "negativos": negativos, "zerados_com_venda": zerados})
+        m = por_marca.setdefault(marca(nome), {"marca": marca(nome), "notas": Decimal(0), "qtd_notas": Decimal(0), "pago_caixa": Decimal(0),
+                                                "pagamentos": []})
+        m["notas"] += sum(Decimal(str(r.get("totalCompra") or 0)) for r in bruto["compras"] if r["produtoCodigo"] == cod)
+        m["qtd_notas"] += sum(Decimal(str(r.get("quantidade") or 0)) for r in bruto["compras"] if r["produtoCodigo"] == cod)
+    for x in despesas:
+        texto = f"{x.get('plano') or ''} {x.get('descricao') or ''}".upper()
+        if _CONSUMO.search(texto):
+            continue  # água para consumo da loja/escritório não é compra para revenda
+        alvo = next((m for k, m in por_marca.items() if k and k in texto), None)
+        if alvo is None and "AGUA" in texto and re.search(r"REVENDA|PAGAMENTO|COMPRA", texto):
+            alvo = por_marca.setdefault("NÃO IDENTIFICADA", {"marca": "NÃO IDENTIFICADA", "notas": Decimal(0), "qtd_notas": Decimal(0),
+                                                              "pago_caixa": Decimal(0), "pagamentos": []})
+        if alvo is not None:
+            alvo["pago_caixa"] += Decimal(x["valor"])
+            alvo["pagamentos"].append(x)
+    marcas = sorted(por_marca.values(), key=lambda m: m["marca"])
+    for m in marcas:
+        m["sem_nota"] = m["pago_caixa"] > m["notas"] + TOLERANCIA_PAGAMENTO
+    sem_nota = [m for m in marcas if m["sem_nota"]]
+    negativos = [p for p in produtos if p["negativos"]]
+    ajustados = [p for p in produtos if p["ajuste"]]
+    verificacoes = [
+        _verif("Água paga no caixa com nota de entrada", not sem_nota,
+               "Todo pagamento de água no caixa tem nota de entrada." if not sem_nota else
+               "; ".join(f"{m['marca']}: pago {_brl(m['pago_caixa'])}, notas {_brl(m['notas'])}" for m in sem_nota)),
+        _verif("Água sem estoque negativo", not negativos,
+               "Nenhum galão vendido sem estoque." if not negativos else
+               "; ".join(f"{p['produto']} negativo em {', '.join(date.fromisoformat(d).strftime('%d/%m') for d in p['negativos'])}"
+                         for p in negativos) + ": venda sem entrada (compra sem nota?)"),
+        _verif("Água sem ajuste manual de estoque", not ajustados,
+               "O estoque andou só com notas e vendas." if not ajustados else
+               "; ".join(f"{p['produto']}: {p['ajuste']:+.0f} galão(ões) fora de nota e venda" for p in ajustados), grave=False),
+    ]
+    return {"produtos": produtos, "marcas": marcas, "verificacoes": verificacoes,
+            "vendas_total": sum((p["vendas"] for p in produtos), Decimal(0)),
+            "compras_total": sum((p["compras"] for p in produtos), Decimal(0))}
+
+
 def montar(resultado, abastecimentos, nomes: dict[int, str], socios: list[str], limite: Decimal = LIMITE_DESPESAS,
            historico: list[Decimal] | None = None) -> dict:
     """A semana em números e verificações, pronta para guardar em JSON."""
@@ -318,6 +431,13 @@ def gerar(con, posto, inicio: date, fim: date) -> dict:
         dados["verificacoes"] += estoque["verificacoes"]
     except Exception as exc:  # noqa: BLE001  (o resto da auditoria vale mesmo sem o estoque)
         dados["estoque"] = {"erro": f"Não consegui ler LMC/notas no webPosto ({type(exc).__name__})."}
+    try:
+        despesas = [x for g in dados["despesas"]["grupos"] for x in g["itens"]]
+        agua = montar_agua(asyncio.run(_coletar_agua(posto["empresa_codigo_webposto"], inicio, fim)), despesas, inicio)
+        dados["agua"] = agua
+        dados["verificacoes"] += agua["verificacoes"]
+    except Exception as exc:  # noqa: BLE001
+        dados["agua"] = {"erro": f"Não consegui ler o estoque de água no webPosto ({type(exc).__name__})."}
     con.execute(
         "INSERT INTO auditoria_semana(posto_id, inicio, fim, dados_json, gerado_em) VALUES (?,?,?,?,?)"
         " ON CONFLICT(posto_id, inicio) DO UPDATE SET fim=excluded.fim, dados_json=excluded.dados_json,"
