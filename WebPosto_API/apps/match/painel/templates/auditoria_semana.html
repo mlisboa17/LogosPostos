@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block titulo %}Auditoria da semana{% endblock %}
+{% block conteudo %}
+{% set cor = {"ok": "aprovado", "alerta": "pendente", "erro": "rejeitado"} %}
+{% set rot = {"ok": "confere", "alerta": "atenção", "erro": "não confere"} %}
+<div class="cabeca-pagina">
+  <div><h1>Auditoria da semana</h1>
+    <p class="sub"><b>{{ (posto.apelido or posto.nome) if posto else "—" }} · {{ inicio.strftime('%d/%m') }} a {{ fim.strftime('%d/%m/%Y') }}</b> · a Prestação de Contas conferida pelo sistema com os dados do webPosto. Gerada toda segunda às 08:15.</p></div>
+  {% if posto %}<div class="acoes-topo nao-imprimir">
+    <form method="post" action="/auditoria-semana/gerar" onsubmit="this.querySelector('button').textContent='Consultando o webPosto… (1 a 2 min)';this.querySelector('button').disabled=true">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="posto_id" value="{{ posto.id }}"><input type="hidden" name="inicio" value="{{ inicio.isoformat() }}">
+      <button type="submit"{% if registro %} class="secundario"{% endif %}>{{ "Atualizar" if registro else "Gerar auditoria" }}</button></form>
+    {% if registro %}<button type="button" class="secundario" onclick="window.print()">Imprimir / PDF</button>{% endif %}
+  </div>{% endif %}
+</div>
+
+<div class="barra-filtros nao-imprimir">
+  <form method="get" action="/auditoria-semana" class="conf-topo">
+    <label>Posto <select name="posto_id" onchange="this.form.submit()">{% for p in postos %}<option value="{{ p.id }}"{% if posto and p.id == posto.id %} selected{% endif %}>{{ p.apelido or p.nome }}</option>{% endfor %}</select></label>
+    <label>Semana <select name="inicio" onchange="this.form.submit()">{% for s, f in semanas %}<option value="{{ s.isoformat() }}"{% if s == inicio %} selected{% endif %}>{{ s.strftime('%d/%m') }} a {{ f.strftime('%d/%m/%Y') }}</option>{% endfor %}</select></label>
+    <noscript><button type="submit">Ver</button></noscript>
+  </form>
+</div>
+
+{% if visao|length > 1 %}
+<div class="tabela nao-imprimir"><table>
+  <thead><tr><th>Posto</th><th>Situação da semana</th><th>Verificações</th><th>Aprovação</th></tr></thead>
+  <tbody>{% for v in visao %}<tr{% if posto and v.posto.id == posto.id %} class="linha-certa"{% endif %}>
+    <td><a href="/auditoria-semana?posto_id={{ v.posto.id }}&inicio={{ inicio.isoformat() }}"><b>{{ v.posto.apelido or v.posto.nome }}</b></a></td>
+    <td>{% if v.registro %}gerada {{ v.registro.gerado_em|data_hora }}{% else %}<span class="selo neutro">ainda não gerada</span>{% endif %}</td>
+    <td>{% if v.registro %}{% if v.erros %}<span class="selo rejeitado">{{ v.erros }} não confere(m)</span>{% else %}<span class="selo aprovado">tudo confere</span>{% endif %}{% endif %}</td>
+    <td>{% if v.registro and v.registro.aprovado_em %}<span class="selo aprovado">aprovada por {{ v.registro.aprovado_por }}</span>{% elif v.registro %}<span class="selo pendente">a aprovar</span>{% endif %}</td>
+  </tr>{% endfor %}</tbody></table></div>
+{% endif %}
+
+{% if not postos %}<p class="aviso">Nenhum posto com o webPosto ligado.</p>
+{% elif not registro %}
+<p class="aviso">A auditoria desta semana ainda não foi gerada. Clique em <b>Gerar auditoria</b>: o Logos Match consulta caixas, sangrias, vales, despesas e abastecimentos no webPosto (só leitura).</p>
+{% else %}
+{% if ainda_aberta %}<p class="aviso">Semana em andamento: os números ainda vão mudar.</p>{% endif %}
+{% set erros = d.verificacoes|selectattr("estado", "equalto", "erro")|list %}
+<div class="kpis">
+  <div class="kpi info"><span class="kpi-rotulo">Vendas (abastecimentos)</span><span class="kpi-valor">{{ d.vendas|dinheiro }}</span><span class="kpi-detalhe">{{ d.abastecimentos }} abastecimentos</span></div>
+  <div class="kpi {{ 'rejeitado' if (d.dinheiro.sangrias - d.dinheiro.apurado)|abs > 10 else 'aprovado' }}"><span class="kpi-rotulo">Dinheiro esperado × sangrias</span><span class="kpi-valor">{{ (d.dinheiro.sangrias - d.dinheiro.apurado)|dinheiro }}</span><span class="kpi-detalhe">{{ d.dinheiro.apurado|dinheiro }} × {{ d.dinheiro.sangrias|dinheiro }}</span></div>
+  <div class="kpi {{ 'rejeitado' if d.despesas.pct > 0.05 else 'aprovado' }}"><span class="kpi-rotulo">Despesas do caixa</span><span class="kpi-valor">{{ d.despesas.total|dinheiro }}</span><span class="kpi-detalhe">{{ "%.1f"|format(d.despesas.pct * 100) }}% das vendas (limite 5%)</span></div>
+  <div class="kpi"><span class="kpi-rotulo">Vales de funcionários</span><span class="kpi-valor">{{ d.vales.vale|dinheiro }}</span><span class="kpi-detalhe">falta {{ d.vales.falta|dinheiro }} · sobra {{ d.vales.sobra|dinheiro }}</span></div>
+  <div class="kpi {{ 'rejeitado' if erros else 'aprovado' }}"><span class="kpi-rotulo">Verificações</span><span class="kpi-valor">{{ d.verificacoes|length - erros|length }}/{{ d.verificacoes|length }}</span><span class="kpi-detalhe">conferem</span></div>
+</div>
+
+<h2>CHECKLIST DA SEMANA</h2>
+<div class="tabela"><table>
+  <thead><tr><th>Verificação</th><th>Resultado</th><th>Detalhe</th></tr></thead>
+  <tbody>{% for v in d.verificacoes %}<tr><td><b>{{ v.nome }}</b></td><td><span class="selo {{ cor[v.estado] }}">{{ rot[v.estado] }}</span></td><td>{{ v.detalhe }}</td></tr>{% endfor %}
+  <tr><td><b>Cartões e PIX × PagBank, Premmia × site</b></td><td><span class="selo info">na Conferência</span></td><td><a href="/conferencia?posto_id={{ posto.id }}&inicio={{ inicio.isoformat() }}&fim={{ fim.isoformat() }}">Abrir a Conferência desta semana</a></td></tr></tbody>
+</table></div>
+
+<h2>FORMAS DE PAGAMENTO — INFORMADO × SISTEMA</h2>
+<div class="tabela"><table>
+  <thead><tr><th>Modalidade</th><th class="num">Informado pelo operador</th><th class="num">Sistema (apurado)</th><th class="num">Diferença</th></tr></thead>
+  <tbody>{% for m in d.modalidades %}<tr><td>{{ "PIX / Transferência (inclui Mais Pagamentos)" if m.rotulo == "PIX / Transferência" else m.rotulo }}</td><td class="num">{{ m.apresentado|dinheiro }}</td><td class="num">{{ m.apurado|dinheiro }}</td>
+    <td class="num {{ 'texto-critico' if m.diferenca|abs > 10 else ('texto-alerta' if m.diferenca else '') }}">{{ m.diferenca|dinheiro }}</td></tr>{% endfor %}</tbody>
+</table></div>
+
+<h2>DINHEIRO POR DIA</h2>
+<div class="tabela"><table>
+  <thead><tr><th>Dia</th><th class="num">Dinheiro esperado</th><th class="num">Sangrias</th><th class="num">Diferença</th></tr></thead>
+  <tbody>{% for x in d.dinheiro.por_dia %}{% set dif = x.sangrias - x.apurado %}<tr><td>{{ x.dia|data }}</td><td class="num">{{ x.apurado|dinheiro }}</td><td class="num">{{ x.sangrias|dinheiro }}</td>
+    <td class="num {{ 'texto-critico' if dif|abs > 10 else '' }}">{{ dif|dinheiro }}</td></tr>{% endfor %}</tbody>
+</table></div>
+<p class="dica">{{ d.dinheiro.qtd_sangrias }} sangrias na semana. O dinheiro esperado já desconta cartões, PIX, vales e despesas pagas no caixa.</p>
+
+<h2>CAIXAS</h2>
+<div class="tabela rolavel"><table>
+  <thead><tr><th>Dia</th><th>Caixa</th><th>Responsável pelo caixa</th><th>Situação</th><th class="num">Quebra</th><th>Pontos</th></tr></thead>
+  <tbody>{% for c in d.caixas %}<tr>
+    <td>{{ c.dia|data }}</td><td>{{ c.codigo }}{% if c.centro_custo %} · CC {{ c.centro_custo }}{% endif %}</td><td>{{ c.operador }}</td>
+    <td>{% if not c.fechado %}<span class="selo pendente">aberto</span>{% elif not c.consolidado %}<span class="selo pendente">não consolidado</span>{% else %}<span class="selo aprovado">consolidado</span>{% endif %}</td>
+    <td class="num {{ 'texto-critico' if c.quebra|abs > 10 else '' }}">{{ c.quebra|dinheiro }}</td>
+    <td>{% for a in c.alertas %}<span class="selo {{ 'rejeitado' if a.severidade == 'vermelho' else 'alerta' }}">{{ a.mensagem }}</span> {% endfor %}</td>
+  </tr>{% endfor %}</tbody>
+</table></div>
+
+<h2>POR FRENTISTA</h2>
+<div class="tabela rolavel"><table>
+  <thead><tr><th>Frentista</th><th class="num">Abastecimentos</th><th class="num">Vendas</th><th class="num">Vales</th><th class="num">% vale</th><th class="num">Falta</th><th class="num">Sobra</th></tr></thead>
+  <tbody>{% for f in d.frentistas %}<tr>
+    <td><b>{{ f.nome }}</b></td><td class="num">{{ f.abastecimentos }}</td><td class="num">{{ f.vendas|dinheiro }}</td><td class="num">{{ f.vale|dinheiro }}</td>
+    <td class="num">{% if f.alerta_vale %}<span class="selo alerta">{{ "%.1f"|format(f.pct_vale * 100) }}%</span>{% else %}{{ "%.1f"|format(f.pct_vale * 100) }}%{% endif %}</td>
+    <td class="num {{ 'texto-critico' if f.falta > 10 else '' }}">{{ f.falta|dinheiro }}</td><td class="num">{{ f.sobra|dinheiro }}</td>
+  </tr>{% endfor %}</tbody>
+</table></div>
+
+<h2>DESPESAS DO CAIXA</h2>
+{% for g in d.despesas.grupos if g.itens %}
+<details class="cartao"{% if g.nome != "Operacionais" %} open{% endif %}>
+  <summary><b>{{ g.nome }}</b> · {{ g.total|dinheiro }} · {{ g.itens|length }} lançamento(s){% if g.nome == "Sem categoria" %} <span class="selo rejeitado">sem plano de contas</span>{% endif %}</summary>
+  <div class="tabela"><table>
+    <thead><tr><th>Dia</th><th>Plano de contas</th><th>Descrição</th><th>Caixa de</th><th class="num">Valor</th></tr></thead>
+    <tbody>{% for x in g.itens %}<tr><td>{{ x.dia|data }}</td><td>{{ x.plano }}</td><td>{{ x.descricao }}</td><td>{{ x.operador }}</td><td class="num">{{ x.valor|dinheiro }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</details>
+{% endfor %}
+{% if pode_configurar %}<details class="nao-imprimir"><summary class="dica">Quem são os sócios? ({{ socios }})</summary>
+  <form method="post" action="/auditoria-semana/socios" class="linha-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="posto_id" value="{{ posto.id }}"><input type="hidden" name="inicio" value="{{ inicio.isoformat() }}">
+    <input type="text" name="palavras" value="{{ socios }}" size="60"> <button type="submit" class="secundario">Salvar</button>
+    <p class="dica">Palavras separadas por vírgula. A despesa cujo plano de contas ou descrição tiver uma delas entra em "Sócios".</p></form></details>{% endif %}
+
+<h2>APROVAÇÃO</h2>
+<div class="cartao">
+  {% if registro.aprovado_em %}<p><span class="selo aprovado">Aprovada por {{ registro.aprovado_por }} em {{ registro.aprovado_em|data_hora }}</span></p>{% if registro.observacao %}<p><b>Observação:</b> {{ registro.observacao }}</p>{% endif %}{% endif %}
+  {% if pode_aprovar %}<form method="post" action="/auditoria-semana/aprovar" class="nao-imprimir"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="posto_id" value="{{ posto.id }}"><input type="hidden" name="inicio" value="{{ inicio.isoformat() }}">
+    <label>Observação / justificativa<br><textarea name="observacao" rows="2" cols="80">{{ registro.observacao or "" }}</textarea></label><br>
+    <button type="submit">{{ "Aprovar de novo" if registro.aprovado_em else "Aprovar a semana" }}</button></form>
+  {% elif not registro.aprovado_em %}<p class="dica">Aguardando a aprovação do Diretor.</p>{% endif %}
+  <p class="dica">Dados do webPosto consultados em {{ registro.gerado_em|data_hora }}.</p>
+</div>
+{% endif %}
+{% endblock %}

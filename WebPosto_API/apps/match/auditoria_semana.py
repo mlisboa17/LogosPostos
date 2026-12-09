@@ -1,0 +1,263 @@
+"""Auditoria da semana (segunda a domingo), por posto, no lugar da Prestação de Contas conferida à mão.
+
+Só leitura do webPosto: caixas (consolidados?), apresentado × apurado por modalidade, sangrias, vales,
+despesas e abastecimentos. As regras de cada caixa são as da auditoria de fechamento (FECHAMENTO_V4);
+aqui elas são somadas na semana e ganham as visões por frentista e por tipo de despesa.
+A foto da semana fica guardada (dados_json) para a tela abrir rápido e para a aprovação do Diretor.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+
+from apps.match import banco
+
+SOCIOS_PADRAO = "DONA ELIANE, MARCIO, MOISES, PROLABORE, SOCIO"
+LIMITE_DESPESAS = Decimal("0.05")    # despesas do caixa acima de 5% das vendas
+LIMITE_VALES = Decimal("0.10")       # vales acima de 10% das vendas do frentista
+LIMITE_QUEBRA = Decimal("10")
+GRUPOS_DESPESA = ("Sócios", "Veículos e combustível de funcionários", "Sem categoria", "Operacionais")
+_VEICULO = re.compile(r"\bMOTO\b|COMBUST|GASOLINA|ABASTEC", re.I)
+
+
+def semana_de(d: date) -> tuple[date, date]:
+    inicio = d - timedelta(days=d.weekday())
+    return inicio, inicio + timedelta(days=6)
+
+
+def semana_passada(hoje: date) -> tuple[date, date]:
+    return semana_de(hoje - timedelta(days=7))
+
+
+def palavras_socios(con) -> list[str]:
+    r = con.execute("SELECT palavras_socios FROM instalacao LIMIT 1").fetchone()
+    texto = (r[0] if r and r[0] is not None else SOCIOS_PADRAO)
+    return [p.strip().upper() for p in texto.split(",") if p.strip()]
+
+
+def grupo_despesa(plano: str | None, descricao: str | None, socios: list[str]) -> str:
+    texto = f"{plano or ''} {descricao or ''}".upper()
+    if any(re.search(rf"\b{re.escape(p)}\b", texto) for p in socios):
+        return "Sócios"
+    if _VEICULO.search(texto):
+        return "Veículos e combustível de funcionários"
+    if not (plano or "").strip():
+        return "Sem categoria"
+    return "Operacionais"
+
+
+# ---------------------------------------------------------------- coleta (webPosto, só leitura)
+
+async def _coletar(empresa_codigo: int, inicio: date, fim: date):
+    from src.modules.cash_reconciliation.adapters.webposto_cartoes import buscar_abastecimentos
+    from src.modules.cash_reconciliation.application.auditar_fechamento import auditar_unidade
+    from src.modules.cash_reconciliation.config import carregar_unidades
+    from src.modules.webposto_integration.funcionarios import buscar_nomes_funcionarios
+    unidade = carregar_unidades()[empresa_codigo]
+    resultado = await auditar_unidade(empresa_codigo, inicio, fim)
+    abastecimentos = await buscar_abastecimentos(unidade, inicio, fim)
+    try:
+        nomes = await buscar_nomes_funcionarios(unidade, inicio - timedelta(days=60), fim)
+    except Exception:  # noqa: BLE001  (sem nomes, mostra só o código)
+        nomes = {}
+    return resultado, abastecimentos, nomes
+
+
+def montar(resultado, abastecimentos, nomes: dict[int, str], socios: list[str]) -> dict:
+    """A semana em números e verificações, pronta para guardar em JSON."""
+    def quem(codigo) -> str:
+        return f"{nomes.get(codigo, 'funcionário')} ({codigo})" if codigo is not None else "não identificado"
+
+    caixas, alertas = [], []
+    modal: dict[str, list[Decimal]] = defaultdict(lambda: [Decimal(0)] * 3)
+    sangrias, vales, despesas = {}, {}, {}
+    por_dia: dict[str, dict] = defaultdict(lambda: {"apurado": Decimal(0), "sangrias": Decimal(0)})
+    operador_do_caixa = {}
+    for a in resultado.caixas:
+        c = a.caixa
+        operador_do_caixa[c.codigo] = c.funcionario_codigo
+        for m in a.modalidades:
+            x = modal[m.rotulo]
+            x[0] += m.apresentado; x[1] += m.apurado; x[2] += m.diferenca
+            if m.modalidade == "dinheiro":
+                por_dia[c.data.isoformat()]["apurado"] += m.apurado
+        for s in a.sangrias:
+            if s.caixa_codigo == c.codigo and s.codigo not in sangrias:
+                sangrias[s.codigo] = s
+                por_dia[c.data.isoformat()]["sangrias"] += s.valor
+        for v in (*a.vales, *a.vales_falta):
+            vales.setdefault(v.codigo, v)
+        for d in a.despesas:
+            despesas.setdefault(d.codigo, (d, c))
+        caixas.append({"codigo": c.codigo, "dia": c.data.isoformat(), "turno": c.turno, "centro_custo": c.centro_custo,
+                       "operador": quem(c.funcionario_codigo), "fechado": c.fechado, "consolidado": c.consolidado,
+                       "quebra": a.quebra, "alertas": [{"codigo": x.codigo, "severidade": x.severidade.value,
+                                                        "mensagem": x.mensagem} for x in a.alertas]})
+        for x in a.alertas:
+            alertas.append({"codigo": x.codigo, "severidade": x.severidade.value, "dia": c.data.isoformat(),
+                            "caixa": c.codigo, "operador": quem(c.funcionario_codigo), "mensagem": x.mensagem})
+
+    vendas = sum((a.valor for a in abastecimentos), Decimal(0))
+    venda_frentista: dict[int | None, Decimal] = defaultdict(Decimal)
+    for a in abastecimentos:
+        venda_frentista[a.frentista] += a.valor
+    fr: dict = defaultdict(lambda: {"vendas": Decimal(0), "vale": Decimal(0), "falta": Decimal(0), "sobra": Decimal(0),
+                                    "abastecimentos": 0})
+    for a in abastecimentos:
+        fr[a.frentista]["vendas"] += a.valor
+        fr[a.frentista]["abastecimentos"] += 1
+    for v in vales.values():
+        cod = v.funcionario_codigo if v.funcionario_codigo is not None else operador_do_caixa.get(v.caixa_codigo)
+        origem = v.origem.lower()
+        chave = "falta" if "falta" in origem else ("sobra" if "sobra" in origem else "vale")
+        fr[cod][chave] += abs(v.valor)
+    frentistas = []
+    for cod, f in fr.items():
+        pct = (f["vale"] / f["vendas"]) if f["vendas"] else Decimal(0)
+        frentistas.append({"nome": quem(cod), **f, "pct_vale": pct, "alerta_vale": pct > LIMITE_VALES})
+    frentistas.sort(key=lambda f: -f["vendas"])
+
+    grupos: dict[str, list] = {g: [] for g in GRUPOS_DESPESA}
+    for d, c in despesas.values():
+        grupos[grupo_despesa(d.plano_conta_nome, d.descricao, socios)].append(
+            {"dia": c.data.isoformat(), "plano": d.plano_conta_nome or "—", "descricao": d.descricao or "—",
+             "valor": d.valor, "operador": quem(c.funcionario_codigo)})
+    total_despesas = sum((d.valor for d, _ in despesas.values()), Decimal(0))
+
+    dinheiro = modal.get("Dinheiro", [Decimal(0)] * 3)
+    total_sangrias = sum((s.valor for s in sangrias.values()), Decimal(0))
+    nao_consolidados = [c for c in caixas if not c["consolidado"]]
+    verificacoes = [
+        _verif("Caixas consolidados", not nao_consolidados,
+               "Todos os caixas da semana estão consolidados." if not nao_consolidados else
+               f"{len(nao_consolidados)} caixa(s) sem consolidar: " +
+               ", ".join(f"{date.fromisoformat(c['dia']):%d/%m} ({c['operador']})" for c in nao_consolidados)),
+        _verif("Dinheiro apurado × sangrias", abs(dinheiro[1] - total_sangrias) <= LIMITE_QUEBRA,
+               f"Dinheiro que o sistema esperava {_brl(dinheiro[1])}; sangrias {_brl(total_sangrias)}; "
+               f"diferença {_brl(total_sangrias - dinheiro[1])}."),
+        _verif("Quebra de caixa (todas as modalidades)", all(abs(c["quebra"]) <= LIMITE_QUEBRA for c in caixas),
+               f"Quebra da semana {_brl(sum((c['quebra'] for c in caixas), Decimal(0)))}; "
+               f"{sum(abs(c['quebra']) > LIMITE_QUEBRA for c in caixas)} caixa(s) acima de {_brl(LIMITE_QUEBRA)}."),
+        _verif("Despesas do caixa até 5% das vendas", not vendas or total_despesas / vendas <= LIMITE_DESPESAS,
+               f"{_brl(total_despesas)} = {_pct(total_despesas / vendas if vendas else 0)} das vendas."),
+        _verif("Despesas sem categoria", not grupos["Sem categoria"],
+               f"{len(grupos['Sem categoria'])} despesa(s) sem plano de contas."),
+        _verif("Vales até 10% das vendas do frentista", not any(f["alerta_vale"] for f in frentistas),
+               ", ".join(f"{f['nome']} {_pct(f['pct_vale'])}" for f in frentistas if f["alerta_vale"]) or "Nenhum acima."),
+        _verif("Sangrias alteradas depois de lançadas", not any(a["codigo"] == "SANGRIA_ALTERADA" for a in alertas),
+               f"{sum(a['codigo'] == 'SANGRIA_ALTERADA' for a in alertas)} sangria(s) alterada(s).", grave=False),
+        _verif("Falta de caixa com desconto lançado", not any(a["codigo"] == "FALTA_SEM_DESCONTO" for a in alertas),
+               f"{sum(a['codigo'] == 'FALTA_SEM_DESCONTO' for a in alertas)} falta(s) sem vale de desconto."),
+    ]
+    return {
+        "vendas": vendas, "abastecimentos": len(abastecimentos),
+        "modalidades": [{"rotulo": k, "apresentado": v[0], "apurado": v[1], "diferenca": v[2]} for k, v in modal.items()],
+        "dinheiro": {"apurado": dinheiro[1], "apresentado": dinheiro[0], "sangrias": total_sangrias,
+                     "qtd_sangrias": len(sangrias),
+                     "por_dia": [{"dia": d, **v} for d, v in sorted(por_dia.items())]},
+        "caixas": caixas, "alertas": alertas, "frentistas": frentistas,
+        "despesas": {"total": total_despesas, "pct": total_despesas / vendas if vendas else Decimal(0),
+                     "grupos": [{"nome": g, "total": sum((x["valor"] for x in grupos[g]), Decimal(0)),
+                                 "itens": sorted(grupos[g], key=lambda x: (x["plano"], x["dia"]))} for g in GRUPOS_DESPESA]},
+        "vales": {"vale": sum((f["vale"] for f in frentistas), Decimal(0)),
+                  "falta": sum((f["falta"] for f in frentistas), Decimal(0)),
+                  "sobra": sum((f["sobra"] for f in frentistas), Decimal(0))},
+        "verificacoes": verificacoes,
+    }
+
+
+def _verif(nome: str, ok: bool, detalhe: str, grave: bool = True) -> dict:
+    return {"nome": nome, "estado": "ok" if ok else ("erro" if grave else "alerta"), "detalhe": detalhe}
+
+
+def _brl(v) -> str:
+    v = Decimal(v).quantize(Decimal("0.01"))
+    s = f"{abs(v):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{'-' if v < 0 else ''}R$ {s}"
+
+
+def _pct(v) -> str:
+    return f"{Decimal(v) * 100:.1f}%".replace(".", ",")
+
+
+# ---------------------------------------------------------------- guardar, ler, aprovar
+
+def _json(dados: dict) -> str:
+    return json.dumps(dados, default=lambda o: float(o) if isinstance(o, Decimal) else str(o), ensure_ascii=False)
+
+
+def gerar(con, posto, inicio: date, fim: date) -> dict:
+    """Consulta o webPosto e guarda a foto da semana (mantém aprovação e observação já feitas)."""
+    resultado, abastecimentos, nomes = asyncio.run(_coletar(posto["empresa_codigo_webposto"], inicio, fim))
+    dados = montar(resultado, abastecimentos, nomes, palavras_socios(con))
+    con.execute(
+        "INSERT INTO auditoria_semana(posto_id, inicio, fim, dados_json, gerado_em) VALUES (?,?,?,?,?)"
+        " ON CONFLICT(posto_id, inicio) DO UPDATE SET fim=excluded.fim, dados_json=excluded.dados_json,"
+        " gerado_em=excluded.gerado_em",
+        (posto["id"], inicio.isoformat(), fim.isoformat(), _json(dados), banco._agora()))
+    con.commit()
+    return ler(con, posto["id"], inicio)
+
+
+@dataclass
+class Registro:
+    dados: dict
+    gerado_em: str
+    aprovado_por: str | None
+    aprovado_em: str | None
+    observacao: str | None
+
+
+def ler(con, posto_id: int, inicio: date) -> Registro | None:
+    r = con.execute("SELECT a.*, u.nome AS aprovador FROM auditoria_semana a LEFT JOIN usuario u ON u.id=a.aprovado_por"
+                    " WHERE a.posto_id=? AND a.inicio=?", (posto_id, inicio.isoformat())).fetchone()
+    if r is None:
+        return None
+    return Registro(json.loads(r["dados_json"], parse_float=Decimal), r["gerado_em"], r["aprovador"], r["aprovado_em"],
+                    r["observacao"])
+
+
+def aprovar(con, posto_id: int, inicio: date, usuario_id: int, observacao: str) -> None:
+    con.execute("UPDATE auditoria_semana SET aprovado_por=?, aprovado_em=?, observacao=? WHERE posto_id=? AND inicio=?",
+                (usuario_id, banco._agora(), observacao.strip() or None, posto_id, inicio.isoformat()))
+    con.commit()
+
+
+def texto_telegram(posto, inicio: date, fim: date, dados: dict) -> str:
+    nome = posto["apelido"] or posto["nome"]
+    simbolo = {"ok": "✅", "alerta": "⚠️", "erro": "❌"}
+    linhas = [f"Auditoria da semana — {nome} — {inicio:%d/%m} a {fim:%d/%m/%Y}",
+              f"Vendas {_brl(dados['vendas'])} · despesas {_brl(dados['despesas']['total'])} ({_pct(dados['despesas']['pct'])})"
+              f" · vales {_brl(dados['vales']['vale'])}"]
+    linhas += [f"{simbolo[v['estado']]} {v['nome']}" + ("" if v["estado"] == "ok" else f": {v['detalhe']}")
+               for v in dados["verificacoes"]]
+    socios = next(g for g in dados["despesas"]["grupos"] if g["nome"] == "Sócios")
+    if socios["itens"]:
+        linhas.append(f"Despesas dos sócios: {_brl(socios['total'])} ({len(socios['itens'])} lançamento(s))")
+    linhas.append("Detalhes: Logos Match › Auditoria da semana.")
+    return "\n".join(linhas)
+
+
+def enviar_semana(con, hoje: date) -> bool:
+    """Toda segunda: gera a auditoria da semana anterior de cada posto e manda um resumo por posto."""
+    from apps.match import automacao
+    from apps.match.canais import envio
+    inicio, fim = semana_passada(hoje)
+    if automacao._ja_enviado(con, "auditoria_semana", inicio.isoformat()):
+        return False
+    canais = con.execute("SELECT * FROM canal WHERE ativo=1 ORDER BY id").fetchall()
+    for p in banco.listar_postos(con):
+        if not p["ativo"] or not p["empresa_codigo_webposto"]:
+            continue
+        reg = gerar(con, p, inicio, fim)
+        texto = texto_telegram(p, inicio, fim, reg.dados)
+        for canal in canais:
+            if envio._atende(canal, p["id"]):
+                envio._despachar(canal, texto.splitlines()[0], texto, None)
+    automacao._marcar_enviado(con, "auditoria_semana", inicio.isoformat())
+    return True

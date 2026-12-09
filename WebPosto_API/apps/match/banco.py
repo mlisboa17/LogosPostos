@@ -327,10 +327,20 @@ _SCHEMA_V19 = """
 ALTER TABLE instalacao ADD COLUMN atualizar_sozinho INTEGER NOT NULL DEFAULT 1;
 """
 
+# v20: auditoria da semana (foto por posto e semana) e palavras que marcam despesa dos sócios.
+_SCHEMA_V20 = """
+CREATE TABLE auditoria_semana (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, posto_id INTEGER NOT NULL REFERENCES posto(id),
+    inicio TEXT NOT NULL, fim TEXT NOT NULL, dados_json TEXT NOT NULL, gerado_em TEXT NOT NULL,
+    aprovado_por INTEGER REFERENCES usuario(id), aprovado_em TEXT, observacao TEXT,
+    UNIQUE (posto_id, inicio));
+ALTER TABLE instalacao ADD COLUMN palavras_socios TEXT;
+"""
+
 _MIGRACOES = [
     (1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4),
     (5, _SCHEMA_V5), (6, _SCHEMA_V6), (7, _SCHEMA_V7), (8, _SCHEMA_V8), (9, _SCHEMA_V9),
-    (10, _SCHEMA_V10), (11, _SCHEMA_V11), (12, _SCHEMA_V12), (13, _SCHEMA_V13), (14, _SCHEMA_V14), (15, _SCHEMA_V15), (16, _SCHEMA_V16), (17, _SCHEMA_V17), (18, _SCHEMA_V18), (19, _SCHEMA_V19),
+    (10, _SCHEMA_V10), (11, _SCHEMA_V11), (12, _SCHEMA_V12), (13, _SCHEMA_V13), (14, _SCHEMA_V14), (15, _SCHEMA_V15), (16, _SCHEMA_V16), (17, _SCHEMA_V17), (18, _SCHEMA_V18), (19, _SCHEMA_V19), (20, _SCHEMA_V20),
 ]
 
 

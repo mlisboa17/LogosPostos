@@ -307,7 +307,8 @@ def _menu(ctx: Ctx) -> list[tuple[str, str]]:
         itens.append(("/notas", "Notas fiscais"))
     itens.insert(1, ("/conferencia", "Conferência"))
     if ctx.pode(Acao.VER):
-        itens.insert(2, ("/frentistas", "Frentistas"))  # Premmia, PagBank e Coletas ficam nas abas da Conferência
+        itens.insert(2, ("/auditoria-semana", "Auditoria da semana"))
+        itens.insert(3, ("/frentistas", "Frentistas"))  # Premmia, PagBank e Coletas ficam nas abas da Conferência
     if ctx.pode(Acao.CONFIGURAR):
         itens.append(("/saude", "Saúde do sistema"))
     if _itens_configuracao(ctx):
@@ -944,6 +945,87 @@ async def frentistas_tela(ctx: Ctx = Depends(_ctx), posto_id: int = 0, inicio: s
     return _pagina(ctx, "frentistas.html", painel=painel, postos=visiveis, escolhido=escolhido, periodo=per,
                    ontem=ontem(), acoes=sugestoes.ACOES,
                    chips_periodo=periodo.chips(per, link, tuple(a for a in periodo.ATALHOS if a[0] != "hoje")))
+
+
+def _postos_auditaveis(ctx: Ctx) -> list:
+    return [p for p in (banco.obter_posto(ctx.con, i) for i in ctx.postos())
+            if p is not None and p["ativo"] and p["empresa_codigo_webposto"]]
+
+
+def _semana_pedida(inicio: str) -> tuple[date, date]:
+    from apps.match import auditoria_semana as aud
+    try:
+        return aud.semana_de(date.fromisoformat(inicio))
+    except ValueError:
+        return aud.semana_passada(ontem() + timedelta(days=1))
+
+
+@router.get("/auditoria-semana")
+async def auditoria_semana_tela(ctx: Ctx = Depends(_ctx), posto_id: int = 0, inicio: str = "", ok: str = ""):
+    """A Prestação de Contas da semana conferida pelo sistema: um posto por vez."""
+    ctx.exigir(Acao.VER)
+    from apps.match import auditoria_semana as aud
+    postos = _postos_auditaveis(ctx)
+    posto = next((p for p in postos if p["id"] == posto_id), postos[0] if postos else None)
+    ini, fim = _semana_pedida(inicio)
+    ultima = aud.semana_passada(ontem() + timedelta(days=1))[0]
+    semanas = [(ultima - timedelta(days=7 * n), ultima - timedelta(days=7 * n - 6)) for n in range(8)]
+    if ini not in [s for s, _ in semanas]:
+        semanas.insert(0, (ini, fim))
+    visao = []
+    for p in postos:
+        r = aud.ler(ctx.con, p["id"], ini)
+        visao.append({"posto": p, "registro": r,
+                      "erros": sum(v["estado"] == "erro" for v in r.dados["verificacoes"]) if r else None})
+    registro = aud.ler(ctx.con, posto["id"], ini) if posto else None
+    mensagens = {"gerada": "Auditoria da semana atualizada com os dados do webPosto.", "aprovada": "Semana aprovada.",
+                 "socios": "Palavras dos sócios salvas. Clique em Atualizar para reclassificar as despesas."}
+    return _pagina(ctx, "auditoria_semana.html", postos=postos, posto=posto, inicio=ini, fim=fim, semanas=semanas,
+                   visao=visao, registro=registro, d=registro.dados if registro else None,
+                   socios=", ".join(aud.palavras_socios(ctx.con)), pode_aprovar=ctx.pode(Acao.APROVAR_CONFERENCIA),
+                   pode_configurar=ctx.pode(Acao.CONFIGURAR), ainda_aberta=fim >= date.today(),
+                   mensagem=mensagens.get(ok))
+
+
+@router.post("/auditoria-semana/gerar")
+async def auditoria_semana_gerar(ctx: Ctx = Depends(_ctx_post)):
+    ctx.exigir(Acao.VER)
+    from apps.match import auditoria_semana as aud
+    posto_id = int(_txt(ctx.form, "posto_id") or 0)
+    posto = next((p for p in _postos_auditaveis(ctx) if p["id"] == posto_id), None)
+    if posto is None:
+        raise Recusado(404, "Posto não encontrado.")
+    ini, fim = _semana_pedida(_txt(ctx.form, "inicio"))
+    try:
+        await run_in_threadpool(_com_conexao, ctx.request.app.state.con_factory,
+                                lambda con: aud.gerar(con, posto, ini, fim))
+    except Exception as exc:  # noqa: BLE001
+        raise Recusado(502, f"Não consegui consultar o webPosto agora ({type(exc).__name__}). Tente de novo em alguns minutos.")
+    acesso.registrar(ctx.con, ctx.uid, "auditoria_semana", f"posto={posto_id} inicio={ini}")
+    return _ir(f"/auditoria-semana?posto_id={posto_id}&inicio={ini.isoformat()}&ok=gerada")
+
+
+@router.post("/auditoria-semana/aprovar")
+async def auditoria_semana_aprovar(ctx: Ctx = Depends(_ctx_post)):
+    ctx.exigir(Acao.APROVAR_CONFERENCIA)
+    from apps.match import auditoria_semana as aud
+    posto_id = int(_txt(ctx.form, "posto_id") or 0)
+    ini, _ = _semana_pedida(_txt(ctx.form, "inicio"))
+    if aud.ler(ctx.con, posto_id, ini) is None:
+        raise Recusado(400, "Gere a auditoria da semana antes de aprovar.")
+    aud.aprovar(ctx.con, posto_id, ini, ctx.uid, _txt(ctx.form, "observacao"))
+    acesso.registrar(ctx.con, ctx.uid, "aprovar_semana", f"posto={posto_id} inicio={ini}")
+    return _ir(f"/auditoria-semana?posto_id={posto_id}&inicio={ini.isoformat()}&ok=aprovada")
+
+
+@router.post("/auditoria-semana/socios")
+async def auditoria_semana_socios(ctx: Ctx = Depends(_ctx_post)):
+    ctx.exigir(Acao.CONFIGURAR)
+    texto = ", ".join(p.strip() for p in _txt(ctx.form, "palavras").split(",") if p.strip())
+    ctx.con.execute("UPDATE instalacao SET palavras_socios=?", (texto,))
+    ctx.con.commit()
+    acesso.registrar(ctx.con, ctx.uid, "configurar", "palavras_socios")
+    return _ir(f"/auditoria-semana?posto_id={_txt(ctx.form, 'posto_id')}&inicio={_txt(ctx.form, 'inicio')}&ok=socios")
 
 
 @router.get("/saude")

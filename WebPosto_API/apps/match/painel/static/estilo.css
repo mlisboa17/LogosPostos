@@ -362,3 +362,9 @@ tr.linha-certa td { background: color-mix(in srgb, var(--ok-fundo) 60%, transpar
 .dia-saude.ok { background: var(--ok-fundo); color: var(--ok); }
 .dia-saude.erro { background: var(--erro-fundo); color: var(--erro); }
 .dia-saude.falta { background: var(--alerta-fundo); color: var(--alerta); }
+@media print {
+  .lateral, .nao-imprimir, .barra-filtros, .acoes-topo { display: none !important; }
+  body.com-menu { padding-left: 0 !important; }
+  details { display: block; } details > summary { list-style: none; }
+  .tabela.rolavel { max-height: none !important; overflow: visible !important; }
+}

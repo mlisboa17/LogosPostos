@@ -1,0 +1,123 @@
+import re
+from datetime import date
+from decimal import Decimal as D
+from types import SimpleNamespace as N
+
+import pytest
+from fastapi.testclient import TestClient
+
+from apps.match import acesso, auditoria_semana as aud, banco
+from apps.match.acesso import Perfil
+from apps.match.painel import criar_app
+from src.modules.cash_reconciliation import config as cfg
+from src.shared import segredos
+
+SENHA = "senha-forte-1"
+INI, FIM = date(2026, 11, 30), date(2026, 12, 6)
+
+
+@pytest.fixture(autouse=True)
+def _limpa():
+    yield
+    segredos.definir_resolvedor(None)
+    cfg.definir_provedor_unidades(None)
+
+
+@pytest.fixture
+def fab(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOGOS_MATCH_DIR", str(tmp_path / "dados"))
+    caminho = tmp_path / "m.db"
+    banco.conectar(caminho).close()
+    return lambda: banco.conectar(caminho)
+
+
+@pytest.fixture
+def con(fab):
+    c = fab()
+    yield c
+    c.close()
+
+
+def _mod(rotulo, prefixo, apres, apur):
+    return N(rotulo=rotulo, modalidade=prefixo, apresentado=D(apres), apurado=D(apur), diferenca=D(apres) - D(apur))
+
+
+def _caixa(cod, dia, operador, consolidado, dinheiro, sangrias, vales=(), despesas=(), alertas=()):
+    c = N(codigo=cod, data=dia, turno="1", centro_custo=None, funcionario_codigo=operador, fechado=True,
+          consolidado=consolidado)
+    mods = (_mod("Dinheiro", "dinheiro", *dinheiro), _mod("Cartão", "cartao", "500", "500"))
+    return N(caixa=c, modalidades=mods, quebra=sum((m.diferenca for m in mods), D(0)),
+             sangrias=tuple(N(codigo=cod * 10 + i, caixa_codigo=cod, valor=D(v)) for i, v in enumerate(sangrias)),
+             vales=tuple(vales), vales_falta=(), despesas=tuple(despesas),
+             alertas=tuple(N(codigo=a, severidade=N(value="vermelho"), mensagem=a) for a in alertas))
+
+
+def _semana():
+    desp = [N(codigo=1, plano_conta_nome="DESPESAS DONA ELIANE", descricao="ref pilates eliane", valor=D("200")),
+            N(codigo=2, plano_conta_nome="PEDREIRO", descricao="oleo moto pedreiro", valor=D("42")),
+            N(codigo=3, plano_conta_nome=None, descricao="gelo", valor=D("30")),
+            N(codigo=4, plano_conta_nome="MATERIAL ESCRITORIO", descricao="bobina", valor=D("135"))]
+    vales = [N(codigo=1, funcionario_codigo=7, caixa_codigo=1, origem="Vale", valor=D("-300")),
+             N(codigo=2, funcionario_codigo=7, caixa_codigo=1, origem="Falta de Caixa", valor=D("-5"))]
+    caixas = [_caixa(1, INI, 7, True, ("1000", "1000"), ["600", "400"], vales, desp),
+              _caixa(2, date(2026, 12, 1), 9, False, ("770", "800"), ["770"], alertas=["SANGRIA_ALTERADA"])]
+    abast = [N(valor=D("2000"), frentista=7), N(valor=D("6000"), frentista=9)]
+    return N(caixas=caixas), abast, {7: "HENRIQUE", 9: "MARIA"}
+
+
+def test_monta_checklist_frentistas_e_despesas():
+    d = aud.montar(*_semana(), [p.strip() for p in aud.SOCIOS_PADRAO.split(",")])
+    verif = {v["nome"]: v["estado"] for v in d["verificacoes"]}
+    assert verif["Caixas consolidados"] == "erro"
+    assert verif["Dinheiro apurado × sangrias"] == "erro"           # esperado 1.800, sangrias 1.770
+    assert verif["Despesas do caixa até 5% das vendas"] == "erro"   # 407 / 8.000 = 5,1%
+    assert verif["Despesas sem categoria"] == "erro"
+    assert verif["Vales até 10% das vendas do frentista"] == "erro"  # HENRIQUE 300/2.000 = 15%
+    assert verif["Sangrias alteradas depois de lançadas"] == "alerta"
+    grupos = {g["nome"]: g["total"] for g in d["despesas"]["grupos"]}
+    assert grupos == {"Sócios": D("200"), "Veículos e combustível de funcionários": D("42"), "Sem categoria": D("30"),
+                      "Operacionais": D("135")}
+    henrique = next(f for f in d["frentistas"] if f["nome"] == "HENRIQUE (7)")
+    assert henrique["vale"] == D("300") and henrique["falta"] == D("5") and henrique["alerta_vale"]
+    assert [x["sangrias"] - x["apurado"] for x in d["dinheiro"]["por_dia"]] == [D(0), D(-30)]
+
+
+def test_grupo_despesa_respeita_as_palavras_dos_socios():
+    socios = ["MARCIO", "MOISES"]
+    assert aud.grupo_despesa("MARCIO CARRO", "REF. ABASTECIMENTO MARCIO", socios) == "Sócios"  # sócio antes de veículo
+    assert aud.grupo_despesa("SR. MOISES", "cota", socios) == "Sócios"
+    assert aud.grupo_despesa("DESPESA POSTO", "REF GASOLINA BRUNO", socios) == "Veículos e combustível de funcionários"
+    assert aud.grupo_despesa("AGUA PARA CONSUMO", "agua loja", socios) == "Operacionais"
+
+
+def test_tela_gera_aprova_e_telegram(fab, con, monkeypatch):
+    acesso.criar_usuario(con, "Diretor", "admin", SENHA, Perfil.ADMINISTRADOR, [])
+    pid = banco.inserir_posto(con, "AP Casa Caiada", "Casa Caiada", None, 5555)
+
+    async def falso(cod, i, f):
+        assert (cod, i, f) == (5555, INI, FIM)
+        return _semana()
+    monkeypatch.setattr(aud, "_coletar", falso)
+    cli = TestClient(criar_app(fab), base_url="http://127.0.0.1", follow_redirects=False)
+    tok = re.search(r'name="csrf" value="([^"]+)"', cli.get("/entrar").text).group(1)
+    cli.post("/entrar", data={"login": "admin", "senha": SENHA, "csrf": tok})
+    html = cli.get(f"/auditoria-semana?posto_id={pid}&inicio=2026-12-02").text
+    assert 'href="/auditoria-semana"' in html and "ainda não foi gerada" in html and "30/11 a 06/12/2026" in html
+    csrf = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    r = cli.post("/auditoria-semana/gerar", data={"csrf": csrf, "posto_id": pid, "inicio": "2026-11-30"})
+    assert r.headers["location"].endswith("ok=gerada")
+    html = cli.get(f"/auditoria-semana?posto_id={pid}&inicio=2026-11-30").text
+    for trecho in ("CHECKLIST DA SEMANA", "Caixas consolidados", "não confere", "HENRIQUE (7)", "Sócios",
+                   "DESPESAS DONA ELIANE", "PIX / Transferência" if False else "Dinheiro", "Aprovar a semana"):
+        assert trecho in html, trecho
+    cli.post("/auditoria-semana/aprovar", data={"csrf": csrf, "posto_id": pid, "inicio": "2026-11-30",
+                                                 "observacao": "Caixas 05 e 06 consolidados na segunda."})
+    reg = aud.ler(con, pid, INI)
+    assert reg.aprovado_por == "Diretor" and reg.observacao.startswith("Caixas 05")
+    banco.inserir_canal(con, "telegram", {"chat_ids": [1]})
+    from apps.match.canais import envio
+    enviados = []
+    monkeypatch.setattr(envio, "_despachar", lambda canal, assunto, texto, anexo: enviados.append(texto))
+    assert aud.enviar_semana(con, date(2026, 12, 7)) and not aud.enviar_semana(con, date(2026, 12, 7))
+    assert "Auditoria da semana — Casa Caiada — 30/11 a 06/12/2026" in enviados[0] and "Despesas dos sócios" in enviados[0]
+    assert aud.ler(con, pid, INI).aprovado_por == "Diretor"  # regerar mantém a aprovação

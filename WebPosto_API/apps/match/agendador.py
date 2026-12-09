@@ -131,6 +131,11 @@ def _alerta_saude(con, d) -> None:
     automacao._marcar_enviado(con, "saude", chave)
 
 
+def _auditoria_semana(con, d) -> None:
+    from apps.match import auditoria_semana
+    auditoria_semana.enviar_semana(con, d)
+
+
 def _job_periodicos(con_factory) -> None:
     """Resumo semanal (segunda) e planilha mensal (dia 1). Cada envio acontece uma vez só (envio_periodico)."""
     from apps.match import automacao
@@ -141,6 +146,7 @@ def _job_periodicos(con_factory) -> None:
         _periodico("Alerta de saúde", lambda: _alerta_saude(con, d))
         if d.weekday() == 0:
             _periodico("Resumo semanal", lambda: automacao.enviar_semanal(con, d))
+            _periodico("Auditoria da semana", lambda: _auditoria_semana(con, d))
         if d.day <= 3:  # dia 1, ou logo depois se o computador estava desligado
             _periodico("Planilha mensal", lambda: automacao.enviar_mensal(con, d))
     finally:
