@@ -108,6 +108,7 @@ def test_tela_gera_aprova_e_telegram(fab, con, monkeypatch):
     async def agua_falsa(cod, i, f):
         return _agua()
     monkeypatch.setattr(aud, "_coletar_agua", agua_falsa)
+    monkeypatch.setattr(aud, "_coletar_saida", _saida_falsa)
     cli = TestClient(criar_app(fab), base_url="http://127.0.0.1", follow_redirects=False)
     tok = re.search(r'name="csrf" value="([^"]+)"', cli.get("/entrar").text).group(1)
     cli.post("/entrar", data={"login": "admin", "senha": SENHA, "csrf": tok})
@@ -223,6 +224,7 @@ def test_contagem_fisica_dos_galoes(fab, con, monkeypatch):
     monkeypatch.setattr(aud, "_coletar", falso)
     monkeypatch.setattr(aud, "_coletar_estoque", estoque_falso)
     monkeypatch.setattr(aud, "_coletar_agua", agua_falsa)
+    monkeypatch.setattr(aud, "_coletar_saida", _saida_falsa)
     aud.gerar(con, banco.obter_posto(con, pid), INI, FIM)
     verif = {v["nome"]: v["estado"] for v in aud.ler(con, pid, INI).dados["verificacoes"]}
     assert verif["Contagem física dos galões"] == "alerta"  # ainda não contado
@@ -247,3 +249,7 @@ def test_contagem_fisica_dos_galoes(fab, con, monkeypatch):
     assert next(p for p in aud.ler(con, pid, INI).dados["agua"]["produtos"] if p["codigo"] == 2)["contado"] == 3
     r = cli.post("/auditoria-semana/contagem", data={"csrf": csrf, "posto_id": pid, "inicio": "2026-11-30", "galao_1": "abc"})
     assert r.status_code == 400
+
+
+async def _saida_falsa(*a):
+    return {"nfce": [], "vendas": [], "nfe": []}

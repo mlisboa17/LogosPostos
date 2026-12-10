@@ -981,7 +981,10 @@ async def auditoria_semana_tela(ctx: Ctx = Depends(_ctx), posto_id: int = 0, ini
     mensagens = {"gerada": "Auditoria da semana atualizada com os dados do webPosto.", "aprovada": "Semana aprovada.",
                  "socios": "Palavras dos sócios salvas. Clique em Atualizar para reclassificar as despesas.",
                  "limite": "Limite salvo. Clique em Atualizar para reconferir a semana.",
-                 "contagem": "Contagem dos galões salva e comparada com o sistema."}
+                 "contagem": "Contagem dos galões salva e comparada com o sistema.",
+                 "extrato_ok": "Extrato importado (sem duplicar lançamentos) e cruzado com a semana.",
+                 "extrato_vincular": "Extrato recebido, mas a conta ainda não está ligada a um posto: vincule em Extratos e volte aqui.",
+                 "extrato_recusado": "O arquivo foi recusado: não é um extrato OFX válido."}
     return _pagina(ctx, "auditoria_semana.html", postos=postos, posto=posto, inicio=ini, fim=fim, semanas=semanas,
                    visao=visao, registro=registro, d=registro.dados if registro else None,
                    socios=", ".join(aud.palavras_socios(ctx.con)),
@@ -1059,6 +1062,31 @@ async def auditoria_semana_contagem(ctx: Ctx = Depends(_ctx_post)):
     aud.registrar_contagem(ctx.con, posto_id, ini, quantidades, ctx.uid)
     acesso.registrar(ctx.con, ctx.uid, "contagem_galao", f"posto={posto_id} inicio={ini} itens={len(quantidades)}")
     return _ir(f"/auditoria-semana?posto_id={posto_id}&inicio={ini.isoformat()}&ok=contagem")
+
+
+@router.post("/auditoria-semana/extrato")
+async def auditoria_semana_extrato(ctx: Ctx = Depends(_ctx_post)):
+    """Recebe o OFX da semana, grava pela pasta de Extratos (sem duplicar) e refaz o cruzamento bancário."""
+    from apps.match import auditoria_semana as aud
+    posto_id = int(_txt(ctx.form, "posto_id") or 0)
+    ctx.exigir(Acao.COLETAR, posto_id)
+    posto = next((p for p in _postos_auditaveis(ctx) if p["id"] == posto_id), None)
+    if posto is None:
+        raise Recusado(404, "Posto não encontrado.")
+    ini, _ = _semana_pedida(_txt(ctx.form, "inicio"))
+    arquivo = ctx.form.get("ofx")
+    if arquivo is None or isinstance(arquivo, str):
+        raise Recusado(400, "Escolha o arquivo .ofx do extrato.")
+    conteudo = await arquivo.read()
+    if not conteudo or len(conteudo) > 20 * 1024 * 1024:
+        raise Recusado(400, "Arquivo vazio ou grande demais (limite 20 MB).")
+    try:
+        resultado = await run_in_threadpool(_com_conexao, ctx.request.app.state.con_factory,
+                                            lambda con: aud.receber_extrato(con, posto, ini, arquivo.filename or "", conteudo))
+    except ValueError as exc:
+        raise Recusado(400, str(exc))
+    acesso.registrar(ctx.con, ctx.uid, "extrato_semana", f"posto={posto_id} inicio={ini} resultado={resultado}")
+    return _ir(f"/auditoria-semana?posto_id={posto_id}&inicio={ini.isoformat()}&ok=extrato_{resultado}")
 
 
 @router.post("/auditoria-semana/socios")

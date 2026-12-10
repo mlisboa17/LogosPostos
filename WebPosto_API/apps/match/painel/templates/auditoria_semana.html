@@ -71,6 +71,40 @@
 </table></div>
 <p class="dica">{{ d.dinheiro.qtd_sangrias }} sangrias na semana. O dinheiro esperado já desconta cartões, PIX, vales e despesas pagas no caixa.</p>
 
+<h2>BANCO (EXTRATO OFX)</h2>
+{% set bco = d.banco if d.banco is defined else None %}
+{% set cor_bco = {"TUDO CERTO": "aprovado", "DIVERGÊNCIA DETECTADA": "rejeitado", "SEM EXTRATO": "neutro", "PARA CONFERIR": "info"} %}
+{% if bco %}
+<div class="kpis">
+  {% for nome, f in (("Dinheiro × depósitos (D+1)", bco.dinheiro), ("PagBank → banco", bco.pagbank), ("Tarifas e juros", bco.tarifas)) %}
+  <div class="kpi {{ cor_bco[f.status] }}"><span class="kpi-rotulo">{{ nome }}</span><span class="kpi-valor" style="font-size:1.05rem">{{ f.status }}</span>
+    <span class="kpi-detalhe">{{ f.motivo }}</span></div>{% endfor %}
+</div>
+<p class="dica">Contas deste posto: {% for c in bco.contas %}{{ c.rotulo }}{% if not loop.last %}; {% endif %}{% else %}nenhuma ainda{% endfor %}.{% if bco.cobertura %} Extrato importado até {{ bco.cobertura|data }}.{% endif %}</p>
+{% if bco.dinheiro.dias is defined and bco.dinheiro.status != "SEM EXTRATO" %}
+<div class="tabela"><table>
+  <thead><tr><th>Sangrias do dia</th><th class="num">Sangrias</th><th>Depósito esperado em</th><th class="num">Depositado</th><th class="num">Diferença</th></tr></thead>
+  <tbody>{% for x in bco.dinheiro.dias %}<tr><td>{{ x.dia|data }}</td><td class="num">{{ x.sangrias|dinheiro }}</td><td>{{ x.deposito_em|data }}</td>
+    <td class="num">{% if x.coberto %}{{ x.depositos|dinheiro }}{% else %}<span class="dica">sem extrato</span>{% endif %}</td>
+    <td class="num {{ 'texto-critico' if x.coberto and x.diferenca|abs > 10 else '' }}">{% if x.coberto %}{{ x.diferenca|dinheiro }}{% endif %}</td></tr>{% endfor %}
+  <tr><td><b>Semana</b></td><td class="num"><b>{{ bco.dinheiro.esperado|dinheiro }}</b></td><td></td><td class="num"><b>{{ bco.dinheiro.depositado|dinheiro }}</b></td><td class="num"><b>{{ bco.dinheiro.diferenca|dinheiro }}</b></td></tr></tbody>
+</table></div>
+{% endif %}
+{% for titulo, lst in (("Transferências do PagBank", bco.pagbank.lancamentos), ("Tarifas e juros", bco.tarifas.lancamentos), ("Transferências entre contas do posto (fora da conta)", bco.internas)) if lst %}
+<details class="cartao"><summary><b>{{ titulo }}</b> · {{ lst|length }} lançamento(s)</summary>
+  <div class="tabela"><table><thead><tr><th>Data</th><th>Conta</th><th>Histórico</th><th class="num">Valor</th></tr></thead>
+  <tbody>{% for l in lst %}<tr><td>{{ l.data|data }}</td><td>{{ l.conta }}</td><td>{{ l.descricao }}</td><td class="num">{{ l.valor|dinheiro }}</td></tr>{% endfor %}</tbody></table></div>
+</details>{% endfor %}
+{% else %}<p class="dica">Clique em Atualizar para incluir o banco.</p>{% endif %}
+{% if pode_contar %}
+<form method="post" action="/auditoria-semana/extrato" enctype="multipart/form-data" class="cartao nao-imprimir">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="posto_id" value="{{ posto.id }}"><input type="hidden" name="inicio" value="{{ inicio.isoformat() }}">
+  <label><b>Enviar extrato OFX</b> (de {{ inicio|data }} até a segunda seguinte, para pegar os depósitos de domingo) <input type="file" name="ofx" accept=".ofx" required></label>
+  <button type="submit" class="secundario">Enviar e cruzar</button>
+  <p class="dica">Um arquivo por conta. Lançamentos repetidos são ignorados. Conta nova precisa ser ligada ao posto uma vez, na tela Extratos.</p>
+</form>
+{% endif %}
+
 <h2>CAIXAS</h2>
 <div class="tabela rolavel"><table>
   <thead><tr><th>Dia</th><th>Caixa</th><th>Responsável pelo caixa</th><th>Situação</th><th class="num">Quebra</th><th>Pontos</th></tr></thead>
@@ -117,6 +151,26 @@
   <p class="dica">Comparado com as notas de entrada deste posto e das empresas ligadas a ele. Notas de produtos podem ter entrado na loja (Linx).</p>
 </details>
 {% else %}<p class="aviso ok">Todas as NF-e dos últimos {{ est.dias_notas }} dias deram entrada no webPosto.</p>{% endif %}
+{% endif %}
+
+<h2>NOTAS DE SAÍDA (NFC-e e NF-e)</h2>
+{% set sd = d.saida if d.saida is defined else None %}
+{% if not sd %}<p class="dica">Clique em Atualizar para incluir as notas de saída.</p>
+{% elif sd.erro %}<p class="aviso">{{ sd.erro }}</p>
+{% else %}
+<div class="kpis">
+  <div class="kpi info"><span class="kpi-rotulo">NFC-e autorizadas</span><span class="kpi-valor">{{ sd.nfce_autorizadas }}</span><span class="kpi-detalhe">{{ sd.nfce_valor|dinheiro }}</span></div>
+  <div class="kpi {{ 'rejeitado' if sd.vendas_sem_nfce else 'aprovado' }}"><span class="kpi-rotulo">Vendas sem NFC-e</span><span class="kpi-valor">{{ sd.vendas_sem_nfce }}</span><span class="kpi-detalhe">{{ sd.valor_sem_nfce|dinheiro }} de {{ sd.vendas_total|dinheiro }}</span></div>
+  <div class="kpi {{ 'pendente' if sd.canceladas else 'aprovado' }}"><span class="kpi-rotulo">Canceladas / inutilizadas</span><span class="kpi-valor">{{ sd.canceladas|length }}</span><span class="kpi-detalhe">{% for k, n in sd.por_situacao.items() %}{{ k }} {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}</span></div>
+  <div class="kpi"><span class="kpi-rotulo">NF-e de saída</span><span class="kpi-valor">{{ sd.nfe|length }}</span><span class="kpi-detalhe">{{ sd.nfe_valor|dinheiro }}</span></div>
+</div>
+{% if sd.canceladas or sd.nfe %}
+<div class="tabela"><table>
+  <thead><tr><th>Documento</th><th>Número/série</th><th>Emissão</th><th>Situação</th><th class="num">Valor</th></tr></thead>
+  <tbody>{% for n in sd.canceladas %}<tr><td>NFC-e</td><td>{{ n.numero }}/{{ n.serie }}</td><td>{{ n.emissao|data }}</td><td><span class="selo alerta">{{ n.situacao }}</span></td><td class="num">{{ n.valor|dinheiro if n.valor is not none else "—" }}</td></tr>{% endfor %}
+  {% for n in sd.nfe %}<tr><td>NF-e</td><td>{{ n.numero }}/{{ n.serie }}</td><td>{{ n.emissao|data }}</td><td>{{ n.status }}</td><td class="num">{{ n.valor|dinheiro }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% endif %}
 {% endif %}
 
 <h2>ÁGUA PARA REVENDA</h2>

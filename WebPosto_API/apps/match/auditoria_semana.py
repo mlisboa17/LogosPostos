@@ -14,6 +14,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 from apps.match import banco
 
@@ -284,6 +285,79 @@ def montar_agua(bruto: dict, despesas: list[dict], inicio: date) -> dict:
             "compras_total": sum((p["compras"] for p in produtos), Decimal(0))}
 
 
+# ---------------------------------------------------------------- notas de saída (NFC-e e NF-e)
+
+async def _coletar_saida(empresa_codigo: int, inicio: date, fim: date) -> dict:
+    from src.modules.cash_reconciliation.adapters.webposto_http import paginar
+    from src.modules.cash_reconciliation.config import carregar_unidades
+    unidade = carregar_unidades()[empresa_codigo]
+    p = {"dataInicial": inicio.isoformat(), "dataFinal": fim.isoformat(), "empresaCodigo": empresa_codigo}
+
+    async def rota(path):
+        return [r for r in await paginar(unidade, path, p) if r.get("empresaCodigo") == empresa_codigo]
+    return {"nfce": await rota("/INTEGRACAO/NFCE"), "vendas": await rota("/INTEGRACAO/V1/VENDAS"),
+            "nfe": await rota("/INTEGRACAO/NFE_SAIDA")}
+
+
+def montar_saida(bruto: dict) -> dict:
+    """NFC-e da semana (autorizadas, canceladas, inutilizadas), vendas sem NFC-e e NF-e de saída."""
+    nfce = bruto["nfce"]
+    vendas = [v for v in bruto["vendas"] if (v.get("cancelada") or "N") != "S"]
+    valor_venda = {v.get("vendaCodigo"): _dec(v.get("totalVenda")) for v in vendas}
+
+    def situacao(n) -> str:
+        if n.get("protocoloInutilizacao"):
+            return "Inutilizada"
+        if n.get("protocoloCancelamento") or (n.get("situacao") or "").lower().startswith("cancel"):
+            return "Cancelada"
+        if n.get("protocoloAutorizacao") or (n.get("situacao") or "").lower().startswith("autoriz"):
+            return "Autorizada"
+        return n.get("situacao") or "Sem autorização"
+    por_sit: dict[str, list] = {}
+    for n in nfce:
+        por_sit.setdefault(situacao(n), []).append(n)
+    autorizadas = por_sit.get("Autorizada", [])
+    com_nfce = {n.get("vendaCodigo") for n in autorizadas}
+    sem_nfce = [v for v in vendas if v.get("vendaCodigo") not in com_nfce and str(v.get("modeloDocumento") or "65") == "65"]
+    problemas = [n for k, lst in por_sit.items() if k not in ("Autorizada", "Cancelada", "Inutilizada") for n in lst]
+    canceladas = por_sit.get("Cancelada", []) + por_sit.get("Inutilizada", [])
+    nfe = [{"numero": n.get("numeroDocumento"), "serie": n.get("serieDocumento"), "emissao": (n.get("dataEmissao") or "")[:10],
+            "valor": _dec(n.get("totalNota")), "status": n.get("statusDocumento") or "—", "finalidade": n.get("finalidade")}
+           for n in bruto["nfe"]]
+    resumo = {
+        "nfce_qtd": len(nfce), "nfce_autorizadas": len(autorizadas),
+        "nfce_valor": sum((valor_venda.get(n.get("vendaCodigo"), Decimal(0)) for n in autorizadas), Decimal(0)),
+        "por_situacao": {k: len(v) for k, v in sorted(por_sit.items())},
+        "canceladas": [{"numero": n.get("numeroDocumento"), "serie": n.get("serieDocumento"), "emissao": (n.get("dataEmissao") or "")[:10],
+                        "situacao": situacao(n), "valor": valor_venda.get(n.get("vendaCodigo"))} for n in canceladas],
+        "vendas_total": sum(valor_venda.values(), Decimal(0)),
+        "vendas_sem_nfce": len(sem_nfce), "valor_sem_nfce": sum((_dec(v.get("totalVenda")) for v in sem_nfce), Decimal(0)),
+        "nfe": nfe, "nfe_valor": sum((n["valor"] for n in nfe), Decimal(0)),
+    }
+    resumo["verificacoes"] = [
+        _verif("Toda venda com NFC-e autorizada", not sem_nfce and not problemas,
+               "Todas as vendas da semana têm NFC-e autorizada." if not sem_nfce and not problemas else
+               f"{len(sem_nfce)} venda(s) sem NFC-e ({_brl(resumo['valor_sem_nfce'])}); {len(problemas)} NFC-e sem autorização."),
+        _verif("NFC-e canceladas ou inutilizadas", not canceladas,
+               "Nenhuma." if not canceladas else f"{len(canceladas)} na semana: conferir o motivo com o gerente.", grave=False),
+    ]
+    return resumo
+
+
+def _dec(v) -> Decimal:
+    return Decimal(str(v or 0))
+
+
+def aplicar_banco(con, posto, inicio: date, fim: date, dados: dict) -> None:
+    """Põe (ou refaz) o cruzamento com o extrato importado. Só lê o banco local do Match."""
+    from apps.match import auditoria_banco
+    sangrias = {x["dia"]: Decimal(str(x["sangrias"])) for x in (dados.get("dinheiro") or {}).get("por_dia", [])}
+    usa_pagbank = any(f["tipo"] == "pagbank_edi" and f["ativo"] for f in banco.fontes_do_posto(con, posto["id"]))
+    dados["banco"] = auditoria_banco.montar_banco(con, posto["id"], inicio, fim, sangrias, usa_pagbank)
+    dados["verificacoes"] = ([v for v in dados["verificacoes"] if not v["nome"].startswith("Banco:")]
+                             + auditoria_banco.verificacoes(dados["banco"]))
+
+
 def montar(resultado, abastecimentos, nomes: dict[int, str], socios: list[str], limite: Decimal = LIMITE_DESPESAS,
            historico: list[Decimal] | None = None) -> dict:
     """A semana em números e verificações, pronta para guardar em JSON."""
@@ -439,6 +513,13 @@ def gerar(con, posto, inicio: date, fim: date) -> dict:
         aplicar_contagem(dados, contagens(con, posto["id"], fim))
     except Exception as exc:  # noqa: BLE001
         dados["agua"] = {"erro": f"Não consegui ler o estoque de água no webPosto ({type(exc).__name__})."}
+    try:
+        saida = montar_saida(asyncio.run(_coletar_saida(posto["empresa_codigo_webposto"], inicio, fim)))
+        dados["saida"] = saida
+        dados["verificacoes"] += saida["verificacoes"]
+    except Exception as exc:  # noqa: BLE001
+        dados["saida"] = {"erro": f"Não consegui ler NFC-e/NF-e de saída no webPosto ({type(exc).__name__})."}
+    aplicar_banco(con, posto, inicio, fim, dados)
     con.execute(
         "INSERT INTO auditoria_semana(posto_id, inicio, fim, dados_json, gerado_em) VALUES (?,?,?,?,?)"
         " ON CONFLICT(posto_id, inicio) DO UPDATE SET fim=excluded.fim, dados_json=excluded.dados_json,"
@@ -521,6 +602,34 @@ def registrar_contagem(con, posto_id: int, inicio: date, quantidades: dict[int, 
     con.commit()
 
 
+def receber_extrato(con, posto, inicio: date, nome: str, conteudo: bytes) -> str:
+    """Põe o OFX na pasta de entrada dos Extratos, processa (sem duplicar) e refaz o cruzamento da semana."""
+    from datetime import datetime
+    from apps.match import caminhos
+    from apps.match.extratos import entrada
+    from src.modules.cash_reconciliation.adapters.extrato_reader import validar_cabecalho_ofx
+    validar_cabecalho_ofx(conteudo)
+    pasta = caminhos.extratos(con) / "Entrada"
+    pasta.mkdir(parents=True, exist_ok=True)
+    seguro = re.sub(r"[^A-Za-z0-9._-]", "_", Path(nome or "extrato.ofx").name) or "extrato.ofx"
+    destino = pasta / (seguro if seguro.lower().endswith(".ofx") else seguro + ".ofx")
+    destino.write_bytes(conteudo)
+    resultados = entrada.processar_pasta(con, datetime.now())
+    _, fim = semana_de(inicio)
+    reg = ler(con, posto["id"], inicio)
+    if reg is not None:
+        aplicar_banco(con, posto, inicio, fim, reg.dados)
+        con.execute("UPDATE auditoria_semana SET dados_json=? WHERE posto_id=? AND inicio=?",
+                    (_json(reg.dados), posto["id"], inicio.isoformat()))
+        con.commit()
+    situacoes = {r.situacao for r in resultados}
+    if "aguardando_vinculo" in situacoes:
+        return "vincular"
+    if "recusado" in situacoes:
+        return "recusado"
+    return "ok"
+
+
 def aprovar(con, posto_id: int, inicio: date, usuario_id: int, observacao: str) -> None:
     con.execute("UPDATE auditoria_semana SET aprovado_por=?, aprovado_em=?, observacao=? WHERE posto_id=? AND inicio=?",
                 (usuario_id, banco._agora(), observacao.strip() or None, posto_id, inicio.isoformat()))
@@ -539,6 +648,9 @@ def texto_telegram(posto, inicio: date, fim: date, dados: dict) -> str:
     socios = next(g for g in dados["despesas"]["grupos"] if g["nome"] == "Sócios")
     if socios["itens"]:
         linhas.append(f"Despesas dos sócios: {_brl(socios['total'])} ({len(socios['itens'])} lançamento(s))")
+    bco = dados.get("banco")
+    if bco:
+        linhas.append(f"Banco: dinheiro {bco['dinheiro']['status']}; PagBank {bco['pagbank']['status']}; tarifas {_brl(bco['tarifas']['total'])}")
     linhas.append("Detalhes: Logos Match › Auditoria da semana.")
     return "\n".join(linhas)
 
