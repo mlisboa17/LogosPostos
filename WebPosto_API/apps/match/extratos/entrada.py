@@ -176,8 +176,10 @@ def _processar_arquivo(con, arquivo: Path, recebido_em: datetime) -> ResultadoAr
         arquivo_id = cur.lastrowid
         novas = (_inserir_linhas(con, conta["id"], arquivo_id, extrato, conteudo) if conta else 0)
         movido = _mover(arquivo, pasta)
-        con.execute("UPDATE extrato_arquivo SET caminho_arquivado=? WHERE id=?",
-                    (str(movido), arquivo_id))
+        con.execute("UPDATE extrato_arquivo SET caminho_arquivado=?, saldo=?, saldo_em=?, saldo_disponivel=? WHERE id=?",
+                    (str(movido), None if extrato.saldo is None else str(extrato.saldo),
+                     extrato.saldo_em.isoformat() if extrato.saldo_em else None,
+                     None if extrato.saldo_disponivel is None else str(extrato.saldo_disponivel), arquivo_id))
         con.commit()
     except Exception:
         con.rollback()

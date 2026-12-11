@@ -343,10 +343,17 @@ CREATE TABLE contagem_galao (
     UNIQUE (posto_id, dia, produto_codigo));
 """
 
+# v21: saldo do extrato (LEDGERBAL/AVAILBAL) guardado com o arquivo.
+_SCHEMA_V21 = """
+ALTER TABLE extrato_arquivo ADD COLUMN saldo TEXT;
+ALTER TABLE extrato_arquivo ADD COLUMN saldo_em TEXT;
+ALTER TABLE extrato_arquivo ADD COLUMN saldo_disponivel TEXT;
+"""
+
 _MIGRACOES = [
     (1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4),
     (5, _SCHEMA_V5), (6, _SCHEMA_V6), (7, _SCHEMA_V7), (8, _SCHEMA_V8), (9, _SCHEMA_V9),
-    (10, _SCHEMA_V10), (11, _SCHEMA_V11), (12, _SCHEMA_V12), (13, _SCHEMA_V13), (14, _SCHEMA_V14), (15, _SCHEMA_V15), (16, _SCHEMA_V16), (17, _SCHEMA_V17), (18, _SCHEMA_V18), (19, _SCHEMA_V19), (20, _SCHEMA_V20),
+    (10, _SCHEMA_V10), (11, _SCHEMA_V11), (12, _SCHEMA_V12), (13, _SCHEMA_V13), (14, _SCHEMA_V14), (15, _SCHEMA_V15), (16, _SCHEMA_V16), (17, _SCHEMA_V17), (18, _SCHEMA_V18), (19, _SCHEMA_V19), (20, _SCHEMA_V20), (21, _SCHEMA_V21),
 ]
 
 

@@ -49,7 +49,7 @@ def ofx_bb(transacoes, conta="56818-3", encoding="iso-8859-1", inicio="20261130"
     texto = (f"OFXHEADER:100\nDATA:OFXSGML\nVERSION:102\nENCODING:USASCII\nCHARSET:1252\n\n<OFX>\n<BANKMSGSRSV1><STMTTRNRS><STMTRS>"
              f"\n<BANKACCTFROM>\n<BANKID>1\n<BRANCHID>3355-2\n<ACCTID>{conta}\n<ACCTTYPE>CHECKING\n</BANKACCTFROM>\n"
              f"<BANKTRANLIST>\n<DTSTART>{inicio}\n<DTEND>{fim}\n{corpo}</BANKTRANLIST>\n<LEDGERBAL>\n<BALAMT>1000.00\n"
-             f"<DTASOF>{fim}\n</LEDGERBAL>\n</STMTRS></STMTTRNRS></BANKMSGSRSV1>\n</OFX>\n")
+             f"<DTASOF>{fim}\n</LEDGERBAL>\n<AVAILBAL>\n<BALAMT>950.00\n<DTASOF>{fim}\n</AVAILBAL>\n</STMTRS></STMTTRNRS></BANKMSGSRSV1>\n</OFX>\n")
     return texto.encode(encoding)
 
 
@@ -88,6 +88,7 @@ def test_ofx_bb_encodings_e_campos():
         assert e.banco == "BB" and e.agencia == "3355-2" and e.conta_sufixo == "6818-3"
         assert e.inicio == date(2026, 11, 30) and e.fim == date(2026, 12, 7)
         assert e.lancamentos[0].fitid == "a" and "çã" in e.lancamentos[0].descricao
+        assert e.saldo == Decimal("1000.00") and e.saldo_em == date(2026, 12, 7) and e.saldo_disponivel == Decimal("950.00")
 
 
 def test_importacao_idempotente_por_fitid(con):
@@ -105,6 +106,7 @@ def test_cruzamento_tudo_certo(con):
     assert b["dinheiro"]["depositado"] == Decimal("1750")  # inclui o depósito de segunda (D+1 do domingo)
     assert b["pagbank"]["total"] == Decimal("2500") and b["pagbank"]["status"] == ab.INFORMATIVO
     assert b["tarifas"]["total"] == Decimal("48.27") and len(b["tarifas"]["lancamentos"]) == 2
+    assert b["contas"][0]["saldo"] == Decimal("1000.00") and b["contas"][0]["saldo_em"] == "2026-12-07"
     estados = {v["nome"]: v["estado"] for v in ab.verificacoes(b)}
     assert set(estados.values()) == {"ok"}
 

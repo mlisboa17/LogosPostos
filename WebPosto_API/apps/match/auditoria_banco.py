@@ -64,6 +64,16 @@ def _cobertura(con, contas: list) -> date | None:
     return max(datas) if datas else None
 
 
+def _saldo_conta(con, conta_id: int) -> dict:
+    """Saldo informado no extrato mais recente dessa conta."""
+    r = con.execute("SELECT saldo, saldo_em, saldo_disponivel FROM extrato_arquivo WHERE conta_bancaria_id=? AND situacao='lido'"
+                    " AND saldo IS NOT NULL ORDER BY COALESCE(saldo_em, fim) DESC, id DESC LIMIT 1", (conta_id,)).fetchone()
+    if r is None:
+        return {"saldo": None, "saldo_em": None, "saldo_disponivel": None}
+    return {"saldo": _dec(r["saldo"]), "saldo_em": r["saldo_em"],
+            "saldo_disponivel": _dec(r["saldo_disponivel"]) if r["saldo_disponivel"] is not None else None}
+
+
 def _internas(linhas: list[dict]) -> set[int]:
     """Pares crédito/débito do mesmo valor, no mesmo dia, entre contas diferentes do posto."""
     usados: set[int] = set()
@@ -138,7 +148,8 @@ def montar_banco(con, posto_id: int, inicio: date, fim: date, sangrias_por_dia: 
               if tarifas else "Nenhuma tarifa ou juros na semana."})
     f_tar["total"] = total_tar
 
-    return {"contas": [{"rotulo": f"{c['banco']} ag. {c['agencia'] or '—'} conta …{c['conta_sufixo']}"} for c in contas],
+    return {"contas": [{"rotulo": f"{c['banco']} ag. {c['agencia'] or '—'} conta …{c['conta_sufixo']}", **_saldo_conta(con, c["id"])}
+                       for c in contas],
             "cobertura": cobertura.isoformat() if cobertura else None,
             "dinheiro": {**f_din, "dias": dias, "depositos": depositos},
             "pagbank": {**f_pb, "lancamentos": pagbank},

@@ -80,7 +80,7 @@
   <div class="kpi {{ cor_bco[f.status] }}"><span class="kpi-rotulo">{{ nome }}</span><span class="kpi-valor" style="font-size:1.05rem">{{ f.status }}</span>
     <span class="kpi-detalhe">{{ f.motivo }}</span></div>{% endfor %}
 </div>
-<p class="dica">Contas deste posto: {% for c in bco.contas %}{{ c.rotulo }}{% if not loop.last %}; {% endif %}{% else %}nenhuma ainda{% endfor %}.{% if bco.cobertura %} Extrato importado até {{ bco.cobertura|data }}.{% endif %}</p>
+<p class="dica">Contas deste posto: {% for c in bco.contas %}{{ c.rotulo }}{% if c.saldo is defined and c.saldo is not none %} (saldo {{ c.saldo|dinheiro }}{% if c.saldo_em %} em {{ c.saldo_em|data }}{% endif %}){% endif %}{% if not loop.last %}; {% endif %}{% else %}nenhuma ainda{% endfor %}.{% if bco.cobertura %} Extrato importado até {{ bco.cobertura|data }}.{% endif %}</p>
 {% if bco.dinheiro.dias is defined and bco.dinheiro.status != "SEM EXTRATO" %}
 <div class="tabela"><table>
   <thead><tr><th>Sangrias do dia</th><th class="num">Sangrias</th><th>Depósito esperado em</th><th class="num">Depositado</th><th class="num">Diferença</th></tr></thead>

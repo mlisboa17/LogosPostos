@@ -65,6 +65,9 @@ class ExtratoBancario:
     fim: date | None
     sha256: str
     lancamentos: tuple[LancamentoBancario, ...]
+    saldo: Decimal | None = None             # LEDGERBAL/BALAMT: saldo contábil no fim do extrato
+    saldo_em: date | None = None             # LEDGERBAL/DTASOF
+    saldo_disponivel: Decimal | None = None  # AVAILBAL/BALAMT
 
     @property
     def total_creditos(self) -> Decimal:
@@ -238,6 +241,8 @@ def ler_ofx(conteudo: bytes) -> ExtratoBancario:
             )
         )
 
+    saldo, saldo_em = _saldo(texto, "LEDGERBAL")
+    disponivel, _ = _saldo(texto, "AVAILBAL")
     return ExtratoBancario(
         banco=banco,
         agencia=agencia,
@@ -246,7 +251,23 @@ def ler_ofx(conteudo: bytes) -> ExtratoBancario:
         fim=dtend,
         sha256=sha256,
         lancamentos=tuple(lancamentos),
+        saldo=saldo,
+        saldo_em=saldo_em,
+        saldo_disponivel=disponivel,
     )
+
+
+def _saldo(texto: str, bloco: str) -> tuple[Decimal | None, date | None]:
+    m = re.search(rf"<{bloco}>(.*?)(?:</{bloco}>|(?=<(?:AVAILBAL|LEDGERBAL|/STMTRS)))", texto, re.DOTALL | re.IGNORECASE)
+    if not m:
+        return None, None
+    valor = _extrair_tag(m.group(1), "BALAMT")
+    try:
+        quantia = _parse_decimal(valor) if valor else None
+    except Exception:
+        quantia = None
+    quando, _ = _parse_data_hora(_extrair_tag(m.group(1), "DTASOF"))
+    return quantia, quando
 
 
 def ler_arquivo(caminho: Path | str) -> ExtratoBancario:
